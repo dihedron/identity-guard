@@ -26,14 +26,15 @@ def read_faults(path):
     return faults
 
 
-def read_lines(path):
-    """The lines of a minute of each target, and the lines with a wrong answer."""
+def read_lines(path, begin):
+    """The lines of a minute of each target, and those with a wrong answer, since the night began."""
     minutes, wrong = collections.defaultdict(list), []
     for line in path.read_text(errors="replace").splitlines():
         words = line.strip("\0").split()
         if words[:1] == ["WRONG"]:
-            wrong.append(line)
-        elif len(words) == 5 and words[0].isdigit():
+            if int(words[1]) >= begin:
+                wrong.append(line)
+        elif len(words) == 5 and words[0].isdigit() and int(words[0]) >= begin:
             minutes[words[1]].append((int(words[0]), *map(int, words[2:])))
     return minutes, wrong
 
@@ -67,7 +68,7 @@ def judge(folder, guest, faults, begin):
     if len(asking) != 6:
         bad.append(f"{len(asking)} logs of programs that ask, not 6")
     for path in asking:
-        minutes, wrong = read_lines(path)
+        minutes, wrong = read_lines(path, begin)
         bad += [f"{path.stem}: {line}" for line in wrong[:5]]
         if not minutes:
             bad.append(f"{path.stem}: asked nothing")
@@ -78,6 +79,7 @@ def judge(folder, guest, faults, begin):
             if "denied" not in path.stem and sum(m[1] for m in lines) < sum(m[3] for m in lines):
                 bad.append(f"{path.stem} {target}: mostly without an answer")
     memory = [tuple(map(int, line.split())) for line in (folder / guest / "night-memory.log").read_text(errors="replace").replace("\0", "").splitlines() if len(line.split()) == 5]
+    memory = [m for m in memory if m[0] >= begin]
     if not memory:
         bad.append("no measure of the memory")
     else:

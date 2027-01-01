@@ -187,3 +187,21 @@ func TestUringEventABI(t *testing.T) {
 		t.Fatal("invalid event accepted")
 	}
 }
+
+// TestProgramsObject reads the second compiled object, and what its program writes.
+func TestProgramsObject(t *testing.T) {
+	spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(programsObject))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := spec.Programs["programs"]; p == nil || p.AttachType != ebpf.AttachTraceIter || p.AttachTo != "bpf_prog" || len(spec.Programs) != 1 {
+		t.Errorf("unexpected programs: %+v", spec.Programs)
+	}
+	var written []byte
+	for _, id := range []uint32{7, 1 << 20} {
+		written = binary.NativeEndian.AppendUint32(written, id)
+	}
+	if got := parseIDs(written); len(got) != 2 || !got[7] || !got[1<<20] {
+		t.Errorf("read %v", got)
+	}
+}

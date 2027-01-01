@@ -153,17 +153,22 @@ func (s *Sets) Remove() error {
 }
 
 // gone waits for the kernel to remove hooks that have no name any more, which it does
-// an instant later, or some seconds later on a machine whose disk or processors are
-// overloaded. Until then the policies of before are asked too, so nothing is open.
+// an instant later. Until then the policies of before are asked too, so nothing is open.
 func gone(hooks []ebpf.ProgramID) error {
-	for end := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		hooks = slices.DeleteFunc(hooks, func(id ebpf.ProgramID) bool {
-			p, err := ebpf.NewProgramFromID(id)
-			if err == nil {
-				_ = p.Close()
-			}
-			return errors.Is(err, fs.ErrNotExist)
-		})
+	if len(hooks) == 0 {
+		return nil
+	}
+	programs, err := newLister()
+	if err != nil {
+		return err
+	}
+	defer programs.close()
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		there, err := programs.list()
+		if err != nil {
+			return err
+		}
+		hooks = slices.DeleteFunc(hooks, func(id ebpf.ProgramID) bool { return !there[id] })
 		if len(hooks) == 0 {
 			return nil
 		}

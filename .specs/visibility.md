@@ -1,4 +1,4 @@
-# 0.1.0: see what it does
+# Stage 1: see what it does
 
 - **Status:** Proposed, 2027-01-01
 - **Related specs:** [roadmap.md](roadmap.md), [identity-guard.md](identity-guard.md)
@@ -7,7 +7,7 @@
 
 Whoever runs identity-guard learns from the log who is refused, and can learn it before anybody is refused. The rules about who gets in do not change.
 
-Not here: more addresses (0.2.0), and a policy that outlives the service (0.3.0).
+Not here: more addresses (stage 2), and a policy that outlives the service (stage 3).
 
 ## 2. Decisions
 

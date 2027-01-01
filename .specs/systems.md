@@ -1,6 +1,6 @@
 # Stage 4: more systems, and an easier setup
 
-- **Status:** Proposed, 2027-01-01
+- **Status:** Approved, 2027-01-01
 - **Related specs:** [roadmap.md](roadmap.md), [policies.md](policies.md), [persistence.md](persistence.md)
 
 ## 1. Goal

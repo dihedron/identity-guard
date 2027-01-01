@@ -64,6 +64,36 @@ func TestKeys(t *testing.T) {
 	}
 }
 
+func TestDigest(t *testing.T) {
+	text := []byte("mode: observe")
+	if Digest(text, nil) != sha256.Sum256(text) {
+		t.Error("without packages it is the sum of the text")
+	}
+	seen := map[[32]byte]bool{}
+	for _, packaged := range []map[string]string{nil, {"/a": "1"}, {"/a": "2"}, {"/b": "1"}, {"/a": "1", "/b": "1"}} {
+		seen[Digest(text, packaged)] = true
+	}
+	if len(seen) != 5 {
+		t.Errorf("%d that differ, want 5", len(seen))
+	}
+}
+
+// TestVerifyPackaged has a program whose package brings no sum.
+func TestVerifyPackaged(t *testing.T) {
+	c := config.Config{Processes: map[string]config.Process{"a": {Path: "/nowhere/program", SHA256: config.Packaged}}}
+	if _, err := Verify(c, nil); err == nil || !strings.Contains(err.Error(), `process "a": no file in /usr/lib/identity-guard/sums.d has the sum of /nowhere/program`) {
+		t.Errorf("a change: %v", err)
+	}
+	var dropped []error
+	v, err := Verify(c, func(err error) { dropped = append(dropped, err) })
+	if err != nil || len(dropped) != 1 || len(v.Sums()) != 0 {
+		t.Errorf("at boot: %v, dropped %v", err, dropped)
+	}
+	if c.Processes["a"].SHA256 != config.Packaged {
+		t.Error("the configuration of the caller was changed")
+	}
+}
+
 // TestRecheck has a program that changed between the two looks at it, at a change and at
 // boot, where the other one keeps its policy.
 func TestRecheck(t *testing.T) {

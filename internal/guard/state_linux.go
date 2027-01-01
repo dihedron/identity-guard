@@ -27,7 +27,7 @@ type State struct {
 	Complete bool // false for what is left of a change that did not end
 	Observe  bool
 	IOUring  config.UringMode
-	Sum      [32]byte // of the configuration
+	Sum      [32]byte // the Digest of the configuration
 	Refused  uint64
 
 	addresses []netip.Addr

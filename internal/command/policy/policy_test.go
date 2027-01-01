@@ -4,7 +4,6 @@ package policy
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"strings"
 	"testing"
 	"time"
@@ -14,8 +13,8 @@ import (
 )
 
 func TestShow(t *testing.T) {
-	text := []byte("mode: observe")
-	state := guard.State{Since: time.Unix(0, 0).UTC(), Complete: true, Observe: true, IOUring: config.UringAudit, Sum: sha256.Sum256(text), Refused: 7}
+	text, packaged := []byte("mode: observe"), map[string]string{"/a": "1"}
+	state := guard.State{Since: time.Unix(0, 0).UTC(), Complete: true, Observe: true, IOUring: config.UringAudit, Sum: guard.Digest(text, packaged), Refused: 7}
 	for name, c := range map[string]struct {
 		change func(*guard.State)
 		text   []byte
@@ -30,8 +29,12 @@ func TestShow(t *testing.T) {
 		changed := state
 		c.change(&changed)
 		var out bytes.Buffer
-		if err := show(&out, changed, c.text); err != nil || !strings.Contains(out.String(), c.want) || strings.Contains(out.String(), c.not) {
+		if err := show(&out, changed, c.text, packaged); err != nil || !strings.Contains(out.String(), c.want) || strings.Contains(out.String(), c.not) {
 			t.Errorf("%s: %v, %s", name, err, &out)
 		}
+	}
+	var out bytes.Buffer
+	if err := show(&out, state, text, map[string]string{"/a": "2"}); err != nil || !strings.Contains(out.String(), "or the sum that a package brings") {
+		t.Errorf("another sum: %v, %s", err, &out)
 	}
 }

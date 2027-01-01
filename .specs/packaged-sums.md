@@ -1,6 +1,6 @@
 # Stage 4d: programs that a package updates
 
-- **Status:** Approved, 2027-01-01. Not built yet
+- **Status:** Approved and built, 2027-01-01. Two things changed while it was built: the service itself looks at the directory, where the approved text had a path unit of systemd (decision 5), and the script of a package has other lines (section 4). The checks on the DevStack and the night are still to be made
 - **Related specs:** [roadmap.md](roadmap.md), [policies.md](policies.md), [persistence.md](persistence.md), [write-protection.md](write-protection.md)
 
 ## 1. Goal
@@ -35,33 +35,38 @@ That is all. It can be made when the package is built: `sha256sum usr/bin/agent 
 | 2 | `packaged` has to be written for each process. A sum in the configuration stays as strict as it is | Nobody gets the weaker check without having asked for it |
 | 3 | The format is that of `sha256sum` | Every build can make it, and the names in the configuration do not have to be known to who makes the package |
 | 4 | If two files have different sums for a path, the process is wrong, as with a wrong sum | To guess which one is right would be to accept both |
-| 5 | systemd watches the directory, with a path unit, and then restarts the service | It works the same for deb and rpm, and for files that come without a package. Triggers of the package managers do not: the tool that builds our packages has none for rpm |
+| 5 | The service reads the directory once a second, if a process says `packaged`, and puts other sums into force by itself, without a restart | It works the same for deb and rpm, and for files that come without a package. Triggers of the package managers do not: the tool that builds our packages has none for rpm. A path unit of systemd can miss a change that comes while it handles the one before |
 | 6 | The database of the package manager is not asked | rpm has the SHA-256 of each file there, and dpkg only MD5 |
 | 7 | It goes into 0.1.0 | Without it every update of an allowed program is work by hand |
 
 ## 4. What happens at an update
 
-1. The package manager replaces the program and the file in `sums.d`. The new program is another file, so it is refused. A process that still runs the old one keeps its policy.
-2. `identity-guard-sums.path` sees the change and starts `identity-guard-sums.service`.
-3. That one runs `identity-guard config check` until it succeeds, for a minute at most, as the package manager may still be at work. Then it does `systemctl try-restart identity-guard`.
-4. The new policies come into force beside the old ones, without a gap, as at any change.
+1. The package manager replaces the program and the file in `sums.d`. The new program is another file, so it is refused. A process that still runs the old one keeps its policy for now.
+2. The service sees another sum, and checks all programs as at a change. It tries this for a minute, as the package manager may still be at work.
+3. The new policies come into force beside the old ones, without a gap, as at any change. From here on the old file has no policy any more.
 
-If the check does not succeed within the minute, the old policies stay, the new program stays refused, and the unit has failed, with the reason in the log.
+If the check does not succeed within the minute, the old policies stay, the new program stays refused, and the log says why. The next change of a sum begins again.
 
-A service that is stopped is not started. At boot nothing is special: the service reads the sums that are there.
+The configuration is the one that is in force, and not what somebody may be writing into the file at that moment.
 
-The new program is refused for some seconds. If the package restarts its own service, that one should not ask too early. One line in its script after the installation, before its own restart, waits until the new sum is in force:
+If the service is stopped, nothing happens until its next start, which reads the sums that are there. So it is at boot.
+
+Between the two a program is refused for some seconds: the new one before step 3, and a process with the old one after it. A package that has a service of its own can avoid both. It stops the service before its files are replaced, as the new sum may be in force before the script after the installation runs:
 
 ```sh
-systemctl start identity-guard-sums.service 2>/dev/null || true
+# before the installation: preinst of deb, %pre of rpm
+systemctl stop agent 2>/dev/null || true
+
+# after it: postinst, %post
+systemctl try-restart identity-guard 2>/dev/null || true
+systemctl start agent
 ```
 
-Without identity-guard on the machine the line does nothing, and neither does the file in `sums.d`.
+`try-restart` returns when the new sum is in force. Without identity-guard on the machine the line does nothing, and neither does the file in `sums.d`.
 
 ## 5. Details
 
-- `identity-guard-sums.path` belongs to our package, and is active whenever the service is. Nobody has to enable it.
-- The files in `sums.d` and the directories above them have to belong to root, and nobody else may write them, as with the configuration. Names that begin with a dot, and those that package managers use meanwhile (`.dpkg-new`, `.dpkg-tmp`, and a name of rpm that ends in `;` and digits), are left out.
+- The files in `sums.d` and the directories above them have to belong to root, and nobody else may write them, as with the configuration. Names that begin with a dot, and those that package managers use meanwhile (`.dpkg-new`, `.dpkg-tmp`, and the names of rpm with a `;`), are left out.
 - They are read only if the configuration says `packaged` somewhere. A line that is not one of `sha256sum` is an error for each process with `packaged`, and for no other.
 - `policy show` says that something has changed since if the sums have, too, and not only the configuration.
 - `config check` prints an error that names the path, and the directory in which its sum is missing.
@@ -73,12 +78,12 @@ Without identity-guard on the machine the line does nothing, and neither does th
 | Threat | What is done | What remains |
 | --- | --- | --- |
 | A package gives itself access | Decision 1 | |
-| A package brings the sum of a program of another one | If both have one and they differ, there is no policy. All the files are in the log of the change | A package installed by root can do anything on the machine, and can replace the program as well |
+| A package brings the sum of a program of another one | If both have one and they differ, there is no policy. The log names the path | A package installed by root can do anything on the machine, and can replace the program as well |
 | Something that runs as root replaces the program and writes a new sum | Nothing. This is what `packaged` gives up against a sum in the configuration, which has to be changed in a file that only the administrator has a reason to touch | The manual says so, and when to prefer which |
 | A source of packages is taken over | The signatures of the package manager, which are not our part | The program in the package would get the access, as would any program from there that root runs |
 | The package manager is interrupted between the two files | The check fails, and the old policies stay | The program is refused until the package is installed in full |
 | Somebody fills the directory with files, or with big ones | Only root can. At most 1024 files of 64 KiB are read | |
-| The service is restarted again and again | Several changes at one time are one restart, and the check comes first, so a wrong sum never stops the service | |
+| The sums change again and again | At most one change a second, and a wrong sum never stops the service | |
 
 ## 7. Tests
 

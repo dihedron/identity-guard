@@ -285,6 +285,55 @@ The addresses stay closed meanwhile: the new policies come into force beside the
 
 If anything is wrong with the configuration, the service does not start, and the policies of before stay in force as they were.
 
+=== Updates by a package
+
+If the package of a program brings its sum, an update needs no change of the configuration. Write the word `packaged` in the place of the sum:
+
+[source,yaml]
+----
+processes:
+  agent: {path: /usr/bin/agent, sha256: packaged}
+----
+
+The package then has one more file, in `/usr/lib/identity-guard/sums.d`, with a line as `sha256sum` writes it:
+
+----
+3f0c...  /usr/bin/agent
+----
+
+The service looks at this directory once a second. When a sum has changed and the program fits, the new policies come into force, without a gap and without a restart. If the program does not fit within a minute, the old policies stay, and the log has an error. In the seconds of an update the program can be refused.
+
+The package gives no access: which program may reach what is in your configuration, and a sum without `packaged` there has no effect.
+
+IMPORTANT: `packaged` is weaker than a sum of your own. Whatever runs as root can replace the program and its sum together. Use it for programs that you update often, and a sum of your own for those that you do not.
+
+==== For who makes the package
+
+Compute the sum of the program as the package installs it. Tools that build packages may strip a program, and it has another sum then:
+
+* *debhelper:* in `debian/rules`, in `execute_after_dh_strip`.
+* *rpmbuild:* the stripping comes after `%install`. Either switch it off, with `%global __strip /bin/true`, or strip the program yourself in `%install`.
+* *nFPM and GoReleaser* change nothing: compute the sum after the build.
+
+[source,bash]
+----
+(cd "$root" && sha256sum usr/bin/agent | sed 's|  |  /|') > "$root/usr/lib/identity-guard/sums.d/agent"
+----
+
+The file belongs to root, with mode 0644. Name it as your package. Lines that begin with `#` are left out. Without identity-guard on the machine it has no effect.
+
+If your package has a service of its own, stop it before the files are replaced, and start it when the new sum is in force. `try-restart` returns at that moment, so the service is never refused:
+
+[source,bash]
+----
+# before the installation: preinst of deb, %pre of rpm
+systemctl stop agent 2>/dev/null || true
+
+# after it: postinst, %post
+systemctl try-restart identity-guard 2>/dev/null || true
+systemctl start agent
+----
+
 === What is in force
 
 [source,bash]
@@ -311,7 +360,7 @@ The machine forgets them when it restarts, and the service puts them into force 
 * If the sum of a program is wrong, or a user is not known, their policies are left out, and the log has an error. All the addresses are closed, and the other programs work. If one of the policies left out was a `deny`, nobody may reach its destination.
 * If the file cannot be read, the last good configuration is used, from `/var/lib/identity-guard`. The log has an error.
 
-IMPORTANT: After an update of an allowed program its sum is another one, and the program is refused until you correct it. Plan for both at once.
+IMPORTANT: After an update of an allowed program its sum is another one, and the program is refused until you correct it. Plan for both at once, or let the package bring the sum: see <<Updates by a package>>.
 
 === At the first start of a machine
 

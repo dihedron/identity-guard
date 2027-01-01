@@ -78,6 +78,11 @@ nfpms:
         dst: /etc/identity-guard/config.example.yaml
         file_info:
           mode: 0644
+      # for the sums that the packages of other programs bring
+      - dst: /usr/lib/identity-guard/sums.d
+        type: dir
+        file_info:
+          mode: 0755
     scripts:
       postinstall: ./packaging/scripts/postinstall.sh
       preremove: ./packaging/scripts/preremove.sh

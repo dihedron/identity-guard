@@ -27,7 +27,8 @@ users:
   spire: {name: spire}
 
 # With what. A program that loads shared libraries is refused, as nobody verifies them,
-# unless its line also says dynamic: true.
+# unless its line also says dynamic: true. If the package of the program brings its sum for
+# identity-guard, write sha256: packaged, and updates need no change here.
 processes:
   openstack-plugin:
     path: /opt/spire/plugins/openstack-agent-plugin

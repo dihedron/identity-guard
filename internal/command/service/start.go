@@ -5,7 +5,7 @@ package service
 
 import (
 	"context"
-	"crypto/sha256"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"syscall"
+	"time"
 
 	command "github.com/dihedron/identity-guard/internal/command/config"
 	"github.com/dihedron/identity-guard/internal/config"
@@ -61,25 +62,54 @@ func (cmd *Start) Execute(args []string) error {
 	if !before {
 		drop = leaveOut
 	}
-	g, err := sets.Install(v, sha256.Sum256(text), drop, slog.Default())
+	g, err := sets.Install(v, text, drop, slog.Default())
 	if err != nil {
 		if before {
 			err = fmt.Errorf("%w (the policies of before stay in force)", err)
 		}
 		return err
 	}
-	defer func() {
-		if err := g.Close(); err != nil {
-			slog.Error("the reports did not end well", "error", err)
-		}
-		slog.Warn("stopped: the policies stay in force, and refusals are no longer reported; to open the addresses, run: identity-guard policy remove")
-	}()
+	defer slog.Warn("stopped: the policies stay in force, and refusals are no longer reported; to open the addresses, run: identity-guard policy remove")
 	announce(c)
 	if err := notify("READY=1"); err != nil {
-		return err
+		return errors.Join(err, g.Close())
 	}
-	g.Wait(ctx)
+	have := v.Sums()
+	for g != nil {
+		g = serve(ctx, g, func(ctx context.Context) (next *guard.Guard) {
+			u := updates{have: have, paths: c.Packaged(), every: time.Second, patience: time.Minute, log: slog.Default()}
+			u.follow(ctx, sumsOf, func() error {
+				v, err := command.Verify(c)
+				if err != nil {
+					return err
+				}
+				defer v.Close()
+				if next, err = sets.Install(v, text, nil, slog.Default()); err == nil {
+					have = v.Sums()
+				}
+				return err
+			})
+			return next
+		})
+	}
 	return nil
+}
+
+// serve reports the refusals of g until ctx ends, or until update, which runs meanwhile,
+// returns other policies that are in force. Those are the result, or nil at the end.
+func serve(ctx context.Context, g *guard.Guard, update func(context.Context) *guard.Guard) *guard.Guard {
+	watching, stop := context.WithCancel(ctx)
+	defer stop()
+	next := make(chan *guard.Guard, 1)
+	go func() {
+		next <- update(watching)
+		stop()
+	}()
+	g.Wait(watching)
+	if err := g.Close(); err != nil {
+		slog.Error("the reports did not end well", "error", err)
+	}
+	return <-next
 }
 
 // choose reads and verifies the configuration. If policies are in force already, all

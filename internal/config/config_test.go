@@ -112,6 +112,19 @@ func TestTable(t *testing.T) {
 }
 
 // TestInvalid has a change of the policy for each error, and a part of its text.
+func TestPackaged(t *testing.T) {
+	if got := parse(t, policy).Packaged(); got != nil {
+		t.Errorf("none says so: %v", got)
+	}
+	c := parse(t, change(t, digest, Packaged))
+	if got := c.Packaged(); len(got) != 1 {
+		t.Errorf("one says so: %v", got)
+	}
+	if _, err := Parse(strings.NewReader(change(t, digest, "Packaged"))); err == nil || !strings.Contains(err.Error(), "or the word packaged") {
+		t.Errorf("another word: %v", err)
+	}
+}
+
 func TestInvalid(t *testing.T) {
 	const last = "user: backup, destination: containers, action: deny}"
 	for name, c := range map[string]struct{ from, to, want string }{

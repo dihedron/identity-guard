@@ -5,6 +5,7 @@ package guard
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	_ "embed" // the compiled policy
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 	"github.com/cilium/ebpf/rlimit"
 	"github.com/dihedron/identity-guard/internal/config"
 	"github.com/dihedron/identity-guard/internal/identity"
+	"github.com/dihedron/identity-guard/internal/sums"
 )
 
 // object is the compiled policy: "make bpf" makes it of bpf/guard.bpf.c.
@@ -56,12 +58,13 @@ const (
 type settings struct {
 	Observe uint32 // not zero: nothing is refused
 	_       uint32
-	Sum     [32]byte // of the configuration
+	Sum     [32]byte // the Digest of the configuration
 }
 
 // Verified is a configuration whose users and programs are known on this machine.
 type Verified struct {
-	config   config.Config // as it was written
+	config   config.Config     // as it was written, with sums in the place of config.Packaged
+	sums     map[string]string // those from packages, by path
 	uids     map[string]uint32
 	programs map[string]program // the good ones, by the name of the process
 	// what is left out
@@ -87,8 +90,19 @@ func (v *Verified) Close() {
 func Verify(c config.Config, drop func(error)) (*Verified, error) {
 	v := &Verified{config: c, programs: map[string]program{}, badProcesses: map[string]error{}}
 	v.uids, v.badUsers = c.UIDs()
+	v.config.Processes = maps.Clone(c.Processes)
+	var missing map[string]error
+	v.sums, missing = sums.Of(c.Packaged())
 	for _, name := range slices.Sorted(maps.Keys(c.Processes)) {
 		p := c.Processes[name]
+		if err := missing[p.Path]; err != nil {
+			v.badProcesses[name] = fmt.Errorf("process %q: %w", name, err)
+			continue
+		}
+		if p.SHA256 == config.Packaged {
+			p.SHA256 = v.sums[p.Path]
+			v.config.Processes[name] = p
+		}
 		f, id, err := identity.Verify(p.Path, p.SHA256, p.Dynamic)
 		if err != nil {
 			v.badProcesses[name] = fmt.Errorf("process %q: %w", name, err)
@@ -106,6 +120,20 @@ func Verify(c config.Config, drop func(error)) (*Verified, error) {
 		}
 	}
 	return v, nil
+}
+
+// Sums are those that came from packages, by the path of the program.
+func (v *Verified) Sums() map[string]string { return v.sums }
+
+// Digest is a sum of all that decides about the policies: the text of the configuration,
+// and the sums from packages. "policy show" compares it with what is there now.
+func Digest(text []byte, packaged map[string]string) [32]byte {
+	h := sha256.New()
+	_, _ = h.Write(text) // it never fails
+	for _, path := range slices.Sorted(maps.Keys(packaged)) {
+		_, _ = fmt.Fprintf(h, "\x00%s  %s", packaged[path], path)
+	}
+	return [32]byte(h.Sum(nil))
 }
 
 // recheck looks at each program once more, now that nobody can begin to write one: only
@@ -222,9 +250,9 @@ func (g *Guard) Wait(ctx context.Context) {
 }
 
 // Install puts the policies into force in the place of those of before, without a
-// moment between them. They stay when the process ends. Sum is that of the
+// moment between them. They stay when the process ends. Text is that of the
 // configuration, drop is as for Verify, and the reports go to log.
-func (s *Sets) Install(v *Verified, sum [32]byte, drop func(error), log *slog.Logger) (_ *Guard, err error) {
+func (s *Sets) Install(v *Verified, text []byte, drop func(error), log *slog.Logger) (_ *Guard, err error) {
 	if err := rlimit.RemoveMemlock(); err != nil {
 		return nil, fmt.Errorf("raise BPF memlock: %w", err)
 	}
@@ -258,7 +286,7 @@ func (s *Sets) Install(v *Verified, sum [32]byte, drop func(error), log *slog.Lo
 			return nil, fmt.Errorf("open io_uring audit reader: %w", err)
 		}
 	}
-	if err := s.replace(log, func(dir string) error { return g.load(dir, names, v, sum, drop) }); err != nil {
+	if err := s.replace(log, func(dir string) error { return g.load(dir, names, v, Digest(text, v.sums), drop) }); err != nil {
 		return nil, err
 	}
 	return g, nil
@@ -287,7 +315,18 @@ func (g *Guard) load(dir string, hooks []string, v *Verified, sum [32]byte, drop
 	if err := g.fill(v); err != nil {
 		return err
 	}
-	return g.attach(dir, slices.DeleteFunc(hooks, func(name string) bool { return slices.Contains(writePrograms, name) }))
+	if err := g.attach(dir, slices.DeleteFunc(hooks, func(name string) bool { return slices.Contains(writePrograms, name) })); err != nil {
+		return err
+	}
+	// their names keep them: if this process held them too, they would still be there when
+	// it replaces them, and it waits until they are gone
+	for name, p := range g.collection.Programs {
+		if err := p.Close(); err != nil {
+			return fmt.Errorf("close the program %s: %w", name, err)
+		}
+		delete(g.collection.Programs, name)
+	}
+	return nil
 }
 
 // protect writes what the hooks for the programs need: which files they are, and whether

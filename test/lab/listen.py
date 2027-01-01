@@ -1,10 +1,11 @@
 """Echoes over TCP and UDP on the addresses of the lab, ports 18079 and 18080, until it is killed.
 
-Over TCP it begins with a "g", and over UDP it answers "hello" with it. Those of IPv6, except ::1, are in the network namespace that addresses.sh makes.
+Over TCP it begins with a "g", and over UDP it answers "hello" with it. With the argument "here" it listens only on 127.0.0.0/8 and ::1, and on the addresses after it. Those of IPv6, except ::1, are in the network namespace that addresses.sh makes.
 """
 import ctypes
 import socket
 import socketserver
+import sys
 import threading
 
 HERE = [f"127.0.0.{n}" for n in range(1, 8)] + ["::1"]
@@ -55,6 +56,9 @@ def listen(hosts):
 
 
 listen(HERE)
+if sys.argv[1:2] == ["here"]:
+    listen(sys.argv[2:])
+    threading.Event().wait()
 with open("/run/netns/service") as namespace:
     # os.setns is new in Python 3.12, and Enterprise Linux 9 has an older one
     libc = ctypes.CDLL(None, use_errno=True)

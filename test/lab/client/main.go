@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -35,7 +36,14 @@ func main() {
 	childGID := flag.Int("child-gid", -1, "optional child GID")
 	measure := flag.Bool("measure", false, "print the nanoseconds that a connection, or a question over UDP, takes to a listener of its own")
 	hammer := flag.String("hammer", "", "ask without a pause until SIGTERM, and fail unless each answer is this: allowed or denied")
+	watch := flag.String("watch", "", "ask each PROTO,ADDRESS of the arguments ten times a second, and count: allowed or denied")
 	flag.Parse()
+	if *watch != "" {
+		if err := watchAll(flag.Args(), *watch == "denied"); err != nil {
+			fail(err, 2)
+		}
+		return
+	}
 	if *measure {
 		if err := measureConnections(*proto + "4"); err != nil {
 			fail(err, 5)
@@ -212,6 +220,61 @@ func askOn(ep netip.AddrPort, proto string, denied bool) error {
 			time.Sleep(200 * time.Microsecond) // or it runs out of ports
 		}
 	}
+}
+
+// watchAll asks all targets side by side until the process is killed. For each it prints
+// a line a minute: the time, the target, and how often it connected, was refused and
+// failed otherwise. An answer that the policies do not explain is a line of its own, at
+// once, which begins with WRONG: for who is denied, everything but a refusal is wrong,
+// and for who is allowed only a refusal.
+func watchAll(targets []string, denied bool) error {
+	if len(targets) == 0 {
+		return errors.New("no targets")
+	}
+	lines := make(chan string)
+	for _, target := range targets {
+		proto, address, _ := strings.Cut(target, ",")
+		ep, err := netip.ParseAddrPort(address)
+		if err != nil {
+			return err
+		}
+		go func() {
+			for {
+				lines <- watchMinute(ep, proto, target, denied, lines)
+			}
+		}()
+	}
+	for line := range lines {
+		fmt.Println(line)
+		_ = os.Stdout.Sync() // the machine may be restarted hard
+	}
+	return nil
+}
+
+// watchMinute asks one target for a minute and returns its line.
+func watchMinute(ep netip.AddrPort, proto, target string, denied bool, lines chan<- string) string {
+	var connected, refused, failed int
+	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		f, err := dial(ep, proto, false)
+		if err == nil {
+			if proto != "tcp" && !denied {
+				err = answer(f)
+			}
+			_ = f.Close()
+		}
+		switch {
+		case err == nil:
+			connected++
+		case errors.Is(err, unix.EPERM):
+			refused++
+		default:
+			failed++
+		}
+		if denied != errors.Is(err, unix.EPERM) { // also a failure of who is denied: it got past the policies
+			lines <- fmt.Sprintf("WRONG %d %s %v", time.Now().Unix(), target, cmp.Or(err, errors.New("connected")))
+		}
+	}
+	return fmt.Sprintf("%d %s %d %d %d", time.Now().Unix(), target, connected, refused, failed)
 }
 
 // measureConnections prints the median of many rounds, each of which connects,

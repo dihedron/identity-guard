@@ -1,6 +1,7 @@
 # Paths TruffleHog skips in "make secrets" (working-tree scan only): build
-# output, the virtual machine of "make lab-arm64" and git (all git-ignored).
+# output, the virtual machine of "make lab-arm64", the keys of test/lab/openstack and git (all git-ignored).
 ^/repo/dist/
 ^/repo/build/arm64/
+^/repo/build/openstack/
 ^/repo/\.git/
 ^/repo/coverage\.txt$

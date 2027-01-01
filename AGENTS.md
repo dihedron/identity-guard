@@ -51,6 +51,7 @@
 * `internal/guard` - Loads the policy, fills its maps, attaches it, and reports the events of io_uring.
 * `pkg/metadata` - The build metadata injected at link time.
 * `docs` - The manual.
+* `assets/logo` - The logo. `draw.py` draws all its files, and `docs/images/logo.png` for the manual: change it there, and not the files.
 * `test/lab` - The lab: `lab.sh` makes the machines, `inside.sh` runs on them, `system.sh` has what differs between the systems, `arm64.sh` emulates a machine, and `policies.sh` (who reaches what, over TCP and UDP), `names.sh` (a DNS server at a protected address), `io-uring.sh`, `visibility.sh`, `persistence.sh` and `package.sh` are the suites.
 * `.specs/` - Specifications.
 * `packaging/` - The unit, the example of the configuration, the script that makes the signing key, and its public half.

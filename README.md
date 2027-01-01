@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo/identity-guard-tile-navy.svg" width="128" height="128" alt="identity-guard: a shield, light outside and dark inside; three lines reach it, and one gets through as an arrow"></p>
+
 # identity-guard
 
 Lets only chosen users, running chosen programs, reach chosen addresses from a Linux machine.

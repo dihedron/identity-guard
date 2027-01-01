@@ -1,0 +1,6 @@
+USER       PROGRAM         DESTINATION  ADDRESSES                                        TCP
+developer  /opt/clients/b  containers   169.254.170.2                                    80, 8080
+root       /opt/clients/a  metadata     169.254.169.254, fd00:ec2::254, fe80::a9fe:a9fe  80
+root       /opt/clients/b  containers   169.254.170.2                                    80, 8080
+root       /opt/clients/b  metadata     169.254.169.254, fd00:ec2::254, fe80::a9fe:a9fe  80
+(nobody)                   closed       192.0.2.1                                        any

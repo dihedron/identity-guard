@@ -80,25 +80,34 @@ static int echo_io(struct io_uring *ring, int fd, unsigned flags)
     return recv == 1 && byte == 'x' ? 0 : -EIO;
 }
 
-static int parse_loopback(const char *ip, struct sockaddr_in *addr)
+// The addresses of the lab, and no others. Returns the length of the address.
+static int parse_local(const char *ip, struct sockaddr_storage *addr)
 {
+    struct sockaddr_in *v4 = (struct sockaddr_in *)addr;
+    struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)addr;
     memset(addr, 0, sizeof(*addr));
-    addr->sin_family = AF_INET;
-    addr->sin_port = htons(18080);
-    if (strcmp(ip, "127.0.0.1") && strcmp(ip, "127.0.0.2"))
-        return -EINVAL;
-    return inet_pton(AF_INET, ip, &addr->sin_addr) == 1 ? 0 : -EINVAL;
+    if (!strcmp(ip, "127.0.0.1") || !strcmp(ip, "127.0.0.2")) {
+        v4->sin_family = AF_INET;
+        v4->sin_port = htons(18080);
+        return inet_pton(AF_INET, ip, &v4->sin_addr) == 1 ? (int)sizeof(*v4) : -EINVAL;
+    }
+    if (!strcmp(ip, "::1") || !strcmp(ip, "fd00:6967::2")) {
+        v6->sin6_family = AF_INET6;
+        v6->sin6_port = htons(18080);
+        return inet_pton(AF_INET6, ip, &v6->sin6_addr) == 1 ? (int)sizeof(*v6) : -EINVAL;
+    }
+    return -EINVAL;
 }
 
 static int network(const char *ip, int async_fixed, int inherited_fd)
 {
-    struct sockaddr_in addr;
-    int fd = inherited_fd;
+    struct sockaddr_storage addr;
+    int fd = inherited_fd, len = 0;
     if (fd < 0) {
-        int ret = parse_loopback(ip, &addr);
-        if (ret)
-            return ret;
-        fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP);
+        len = parse_local(ip, &addr);
+        if (len < 0)
+            return len;
+        fd = socket(addr.ss_family, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP);
         if (fd < 0)
             return -errno;
     }
@@ -121,7 +130,7 @@ static int network(const char *ip, int async_fixed, int inherited_fd)
     }
     if (inherited_fd < 0) {
         struct io_uring_sqe *s = sqe(&ring);
-        io_uring_prep_connect(s, sqefd, (struct sockaddr *)&addr, sizeof(addr));
+        io_uring_prep_connect(s, sqefd, (struct sockaddr *)&addr, len);
         s->flags = flags;
         ret = complete(&ring);
         if (ret < 0)
@@ -136,14 +145,14 @@ out:
 
 static int handoff(const char *ip, const char *path)
 {
-    struct sockaddr_in addr;
-    int ret = parse_loopback(ip, &addr);
-    if (ret)
-        return ret;
-    int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    struct sockaddr_storage addr;
+    int ret, len = parse_local(ip, &addr);
+    if (len < 0)
+        return len;
+    int fd = socket(addr.ss_family, SOCK_STREAM, IPPROTO_TCP);
     if (fd < 0)
         return -errno;
-    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr))) {
+    if (connect(fd, (struct sockaddr *)&addr, len)) {
         ret = -errno;
         close(fd);
         return ret;

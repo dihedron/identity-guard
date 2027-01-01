@@ -19,16 +19,29 @@
 #define MG_MAY_WRITE 2
 #define MG_MAY_READ 4
 
-struct file_id {
+// An address in its only form here: 16 bytes in the order of the network, and IPv4
+// as ::ffff:a.b.c.d.
+struct address {
+    __u8 bytes[16];
+};
+
+// A user, a program, an address and a port. Each user and program that may reach an
+// address has an entry with port 0, which says whether that means any port.
+struct grant {
     __u64 ino;
     __u32 dev;
     __u32 uid;
+    struct address ip;
+    __u32 port; // host byte order
+    __u32 zero;
 };
 
+// The value of a grant.
+#define MG_GRANTED 1    // with port 0: at any port
+#define MG_SOME_PORTS 2 // only with port 0: the ports have entries of their own
+
 struct policy {
-    __u32 target_ip;   // raw network bytes
-    __u32 target_port; // host byte order; zero permits all TCP ports
-    __u32 observe;     // not zero: report what would be refused, and let it through
+    __u32 observe; // not zero: report what would be refused, and let it through
 };
 
 // Why something is refused.
@@ -45,9 +58,10 @@ struct refusal_key {
     __u64 ino;
     __u32 dev;
     __u32 uid, euid;
-    __u32 ip;   // raw network bytes, zero if not known
-    __u32 port; // host byte order
+    struct address ip; // zero if not known
+    __u32 port;        // host byte order
     __u32 reason;
+    __u32 zero;
 };
 
 struct refusal {
@@ -60,8 +74,15 @@ struct refusal {
 
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
-    __uint(max_entries, 4096);
-    __type(key, struct file_id);
+    __uint(max_entries, 256);
+    __type(key, struct address);
+    __type(value, __u8);
+} protected SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 32768); // 16384 grants, and their entries with port 0
+    __type(key, struct grant);
     __type(value, __u8);
 } allowed SEC(".maps");
 
@@ -101,7 +122,7 @@ struct {
 } refusal_events SEC(".maps");
 
 struct endpoint {
-    __u32 ip;
+    struct address ip;
     __u16 port; // host byte order
 };
 
@@ -175,8 +196,8 @@ static __noinline int refuse(struct endpoint *e, __u32 reason)
     return answer;
 }
 
-// Zero if the user and program that act now have a grant, or else the reason.
-static __always_inline int authorized(void)
+// Zero if the user and program that act now have a grant for this, or else the reason.
+static __always_inline int authorized(struct endpoint *e)
 {
     struct refusal_key who = {};
     struct file *exe = NULL;
@@ -185,8 +206,15 @@ static __always_inline int authorized(void)
         return reason;
     if (who.uid != who.euid)
         return USERS_DIFFER;
-    struct file_id id = {.ino = who.ino, .dev = who.dev, .uid = who.uid};
-    return bpf_map_lookup_elem(&allowed, &id) ? 0 : NO_GRANT;
+    struct grant key = {.ino = who.ino, .dev = who.dev, .uid = who.uid, .ip = e->ip};
+    __u8 *ports = bpf_map_lookup_elem(&allowed, &key);
+    if (!ports)
+        return NO_GRANT;
+    if (*ports == MG_GRANTED)
+        return 0;
+    key.port = e->port;
+    // with port 0 it would find the same entry again
+    return key.port && bpf_map_lookup_elem(&allowed, &key) ? 0 : WRONG_PORT;
 }
 
 // Fixed userspace sockaddr ABI; avoid depending on optional BTF types.
@@ -201,29 +229,30 @@ struct addr6 {
     __u8 ip[16];
 };
 
-static __always_inline int mapped_ip(const __u8 *a, __u32 *ip)
+static __always_inline struct address from_ip4(__u32 ip)
 {
-    if (a[0] || a[1] || a[2] || a[3] || a[4] || a[5] ||
-        a[6] || a[7] || a[8] || a[9] || a[10] != 255 || a[11] != 255)
-        return 0;
-    __builtin_memcpy(ip, a + 12, 4);
-    return 1;
+    struct address a = {};
+    a.bytes[10] = a.bytes[11] = 0xff;
+    __builtin_memcpy(a.bytes + 12, &ip, 4);
+    return a;
 }
 
-// Returns 1 for IPv4/IPv4-mapped endpoints, 0 for other endpoints,
-// and -1 for a failed kernel read (caller denies on error).
-static __always_inline int read_addr(void *address, int len, struct endpoint *e)
+// Reads the address that a program gave. Returns 1 if it is one of IPv4 or IPv6, 0
+// if not, and -1 if the kernel cannot read it, which the caller refuses. In a
+// message an address without a family counts as IPv4, as it does for the kernel; for
+// connect it means to disconnect.
+static __always_inline int read_addr(void *address, int len, int message, struct endpoint *e)
 {
     __u16 family = 0;
     if (!address || len < 2)
         return 0;
     if (bpf_probe_read_kernel(&family, sizeof(family), address))
         return -1;
-    if (family == MG_AF_INET && len >= 16) {
+    if ((family == MG_AF_INET || (message && !family)) && len >= 16) {
         struct addr4 a = {};
         if (bpf_probe_read_kernel(&a, sizeof(a), address))
             return -1;
-        e->ip = a.ip;
+        e->ip = from_ip4(a.ip);
         e->port = bpf_ntohs(a.port);
         return 1;
     }
@@ -231,15 +260,16 @@ static __always_inline int read_addr(void *address, int len, struct endpoint *e)
         struct addr6 a = {};
         if (bpf_probe_read_kernel(&a, sizeof(a), address))
             return -1;
+        __builtin_memcpy(&e->ip, a.ip, sizeof(e->ip));
         e->port = bpf_ntohs(a.port);
-        return mapped_ip(a.ip, &e->ip);
+        return 1;
     }
     return 0;
 }
 
 // Read the actual socket peer rather than the address supplied by the
 // application. An unconnected TCP socket has no protected remote peer.
-// Return 1 for an IPv4 or IPv4-mapped peer, 0 otherwise, -1 if a read fails.
+// Return 1 for a peer of IPv4 or IPv6, 0 otherwise, -1 if a read fails.
 static __always_inline int read_peer(struct socket *sock, struct endpoint *e)
 {
     struct sock *sk = NULL;
@@ -256,22 +286,23 @@ static __always_inline int read_peer(struct socket *sock, struct endpoint *e)
         return -1;
     e->port = bpf_ntohs(port);
     if (family == MG_AF_INET) {
-        if (BPF_CORE_READ_INTO(&e->ip, sk, __sk_common.skc_daddr))
+        __u32 ip = 0;
+        if (BPF_CORE_READ_INTO(&ip, sk, __sk_common.skc_daddr))
             return -1;
+        e->ip = from_ip4(ip);
         return 1;
     }
     struct in6_addr a = {};
     if (BPF_CORE_READ_INTO(&a, sk, __sk_common.skc_v6_daddr))
         return -1;
-    return mapped_ip((const __u8 *)&a, &e->ip);
+    __builtin_memcpy(&e->ip, &a, sizeof(e->ip));
+    return 1;
 }
 
 static __always_inline int check_endpoint(struct socket *sock, struct endpoint *e)
 {
-    struct policy *p = get_policy();
-    if (!p)
-        return -MG_EPERM;
-    if (e->ip != p->target_ip)
+    // first, as nearly all traffic ends here
+    if (!bpf_map_lookup_elem(&protected, &e->ip))
         return 0;
 
     // Only TCP stream connections are allowed to this IP. Other address-based
@@ -281,17 +312,15 @@ static __always_inline int check_endpoint(struct socket *sock, struct endpoint *
     struct sock *sk = BPF_CORE_READ(sock, sk);
     if (!sk || BPF_CORE_READ(sk, sk_protocol) != MG_IPPROTO_TCP)
         return refuse(e, NOT_TCP);
-    if (p->target_port && e->port != p->target_port)
-        return refuse(e, WRONG_PORT);
     // Deliberately use the CURRENT task, not the socket creator's UID.
-    int reason = authorized();
+    int reason = authorized(e);
     return reason ? refuse(e, reason) : 0;
 }
 
-static __always_inline int check_destination(struct socket *sock, void *address, int len)
+static __always_inline int check_destination(struct socket *sock, void *address, int len, int message)
 {
     struct endpoint e = {};
-    int parsed = read_addr(address, len, &e);
+    int parsed = read_addr(address, len, message, &e);
     if (parsed < 0)
         return refuse(NULL, NOT_KNOWN);
     return parsed ? check_endpoint(sock, &e) : 0;
@@ -328,7 +357,7 @@ int BPF_PROG(mg_connect, struct socket *sock, struct sockaddr *address,
 {
     if (ret)
         return ret;
-    return check_destination(sock, address, addrlen);
+    return check_destination(sock, address, addrlen, 0);
 }
 
 // Check both a supplied address (including TCP Fast Open) and the actual
@@ -348,7 +377,7 @@ int BPF_PROG(mg_sendmsg, struct socket *sock, struct msghdr *msg,
     if (BPF_CORE_READ_INTO(&name, msg, msg_name) ||
         BPF_CORE_READ_INTO(&len, msg, msg_namelen))
         return refuse(NULL, NOT_KNOWN);
-    return check_destination(sock, name, len);
+    return check_destination(sock, name, len, 1);
 }
 
 // For connected sockets the source address is the actual kernel peer;

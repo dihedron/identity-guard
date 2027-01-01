@@ -1,6 +1,14 @@
-"""Echoes on 127.0.0.2, ports 18079 and 18080, over TCP, until it is killed."""
+"""Echoes over TCP on the addresses of the lab, ports 18079 and 18080, until it is killed.
+
+Those of IPv6, except ::1, are in the network namespace that addresses.sh makes.
+"""
+import os
+import socket
 import socketserver
 import threading
+
+HERE = ["127.0.0.1", "127.0.0.2", "127.0.0.3", "127.0.0.4", "::1"]
+SERVICE = ["fd00:6967::2", "fd00:6967::3", "fe80::a9fe:a9fe%far0", "fe80::a9fe:a9fe%far1"]
 
 
 class Echo(socketserver.BaseRequestHandler):
@@ -18,6 +26,20 @@ class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
 
 
-for port in (18079, 18080):
-    threading.Thread(target=Server(("127.0.0.2", port), Echo).serve_forever, daemon=True).start()
+class Server6(Server):
+    address_family = socket.AF_INET6
+
+
+def listen(hosts):
+    for host in hosts:
+        for port in (18079, 18080):
+            where = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0][4]
+            server = (Server6 if ":" in host else Server)(where, Echo)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+
+
+listen(HERE)
+with open("/run/netns/service") as namespace:
+    os.setns(namespace.fileno())
+listen(SERVICE)
 threading.Event().wait()

@@ -10,6 +10,7 @@ coverage:
       default:
         target: 80%
 
-# the example of the guide is no part of the product
+# no part of the product
 ignore:
+  - "test/lab/**"
   - "docs/**"

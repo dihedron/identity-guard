@@ -45,13 +45,16 @@ func (cmd *Start) Execute(args []string) error {
 		if err := g.Close(); err != nil {
 			slog.Error("the policy was not detached", "error", err)
 		}
-		slog.Warn("stopped: the target is no longer protected")
+		slog.Warn("stopped: nothing is protected any more")
 	}()
 
 	if c.Mode == config.Observe {
-		slog.Warn("observing: nothing is refused", "grants", len(v.Keys), "target", c.TargetDescription(), "io_uring", c.IOUring.Mode)
+		slog.Warn("observing: nothing is refused", command.Summary(c, v)...)
 	} else {
-		slog.Info("enforcing", "grants", len(v.Keys), "target", c.TargetDescription(), "io_uring", c.IOUring.Mode)
+		slog.Info("enforcing", command.Summary(c, v)...)
+	}
+	for _, name := range c.Closed() {
+		slog.Info("nobody has a grant for this destination", "destination", name)
 	}
 	if err := notify("READY=1"); err != nil {
 		return err

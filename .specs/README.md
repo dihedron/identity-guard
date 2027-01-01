@@ -5,4 +5,4 @@
 | [identity-guard.md](identity-guard.md) | Written from the imported code, 2027-01-01. Describes what the program does |
 | [roadmap.md](roadmap.md) | Approved: the stages on the way to 0.1.0 |
 | [visibility.md](visibility.md) | Built: stage 1, refusals in the log and a mode that only observes |
-| [destinations.md](destinations.md) | Proposed: stage 2, several addresses and IPv6 |
+| [destinations.md](destinations.md) | Built: stage 2, several addresses and IPv6 |

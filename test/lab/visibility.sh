@@ -18,9 +18,9 @@ sum="$(sha256sum "$dir/a" | cut -d' ' -f1)"
 for mode in enforce observe; do
 	cat >"$dir/$mode.yaml" <<-YAML
 		mode: $mode
-		target: {address: 127.0.0.2, port: 18080}
+		destinations: {echo: {addresses: [127.0.0.2, "fd00:6967::2"], tcp: [18080]}}
 		executables: {a: {path: $dir/a, sha256: $sum}}
-		users: {root: [a]}
+		users: {root: {a: [echo]}}
 	YAML
 done
 python3 -u test/lab/listen.py &
@@ -54,6 +54,7 @@ connect() {
 	[[ "$status" == "$want" ]] || { echo "exit status $status, want $want: $*"; return 1; }
 }
 udp='import socket; socket.socket(socket.AF_INET, socket.SOCK_DGRAM).connect(("127.0.0.2", 18080))'
+udp6='import socket; socket.socket(socket.AF_INET6, socket.SOCK_DGRAM).sendto(b"x", ("fd00:6967::2", 18080))'
 python="$(readlink -f "$(command -v python3)")"
 
 # all: each way to be refused, which ends with the status $1 ($2 for python)
@@ -63,13 +64,19 @@ all() {
 	connect "$1" "$dir/unlisted"
 	connect "$1" "$dir/a" -address 127.0.0.2:18079
 	connect "$1" setpriv --ruid "$(id -u nobody)" --euid 0 "$dir/a"
+	connect "$1" "$dir/unlisted" -address '[fd00:6967::2]:18080'
+	connect "$1" "$dir/a" -address '[fd00:6967::2]:18079'
 	connect "$2" python3 -c "$udp"
+	connect "$2" python3 -c "$udp6"
 }
 # reported FILE MESSAGE: all of them are in the log
 reported() {
 	logged "$1" "msg=$2 user=nobody uid=[0-9]+ program=$dir/a|msg=$2 user=nobody uid=[0-9]+ program=a pid"
 	logged "$1" "msg=$2 user=root uid=0 program=(\"?$dir/)?unlisted .*target=127.0.0.2:18080 reason=\"no grant\""
 	logged "$1" "msg=$2 .*target=127.0.0.2:18079 reason=port"
+	logged "$1" "msg=$2 .*target=\[fd00:6967::2\]:18080 reason=\"no grant\""
+	logged "$1" "msg=$2 .*target=\[fd00:6967::2\]:18079 reason=port"
+	logged "$1" "msg=$2 .*target=\[fd00:6967::2\]:18080 reason=\"not TCP\""
 	logged "$1" "msg=$2 user=nobody uid=[0-9]+ euid=0 .*reason=\"real and effective user differ\""
 	logged "$1" "msg=$2 .*program=($python|$(basename "$python")) .*reason=\"not TCP\""
 }

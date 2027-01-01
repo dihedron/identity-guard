@@ -1,6 +1,7 @@
 package config
 
 import (
+	"io"
 	"strings"
 	"testing"
 )
@@ -8,8 +9,8 @@ import (
 // FuzzParse looks for a configuration that makes the parser panic, or that it
 // accepts and then cannot describe.
 func FuzzParse(f *testing.F) {
-	f.Add(yamlPolicy())
-	f.Add("target: {address: 10.0.0.1, port: 0}\n" + yamlPolicy())
+	f.Add(policy)
+	f.Add(old)
 	f.Add("a: &a [*a]")
 	f.Add("")
 	f.Fuzz(func(t *testing.T, text string) {
@@ -20,8 +21,16 @@ func FuzzParse(f *testing.F) {
 		if err := c.Validate(); err != nil {
 			t.Fatalf("accepted, and then refused: %v", err)
 		}
-		if !c.TargetAddr().IsValid() || c.TargetDescription() == "" {
-			t.Fatal("accepted without a target")
+		if len(c.Addresses()) == 0 {
+			t.Fatal("accepted without an address")
+		}
+		if err := c.Table(io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range c.Destinations {
+			if len(writeOut(0, "", d)) == 0 {
+				t.Fatal("a destination without a grant to give")
+			}
 		}
 	})
 }

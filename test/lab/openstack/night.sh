@@ -10,7 +10,7 @@
 # shellcheck source=test/lab/openstack/lib.sh
 . "$(dirname "$0")/lib.sh"
 exec </dev/null
-end=$((EPOCHSECONDS + $1)) seed=$2 pace=${PACE:-1}
+begin=$EPOCHSECONDS end=$((EPOCHSECONDS + $1)) seed=$2 pace=${PACE:-1}
 shift 2
 log=$state/night
 mkdir -p "$log"
@@ -77,7 +77,8 @@ faults() {
 		until_ok 60 active "$guest" || stop "$guest: not active after $kind"
 		note "$guest $kind end"
 		exec 9<&-
-		if on "$guest" sh -c 'grep -h WRONG /var/log/night/*.log' >>"$log/$guest.wrong"; then stop "$guest: a wrong answer after $kind"; fi
+		# the log may have some of an earlier run, too
+		if on "$guest" sh -c 'awk -v begin="$1" "\$1 == \"WRONG\" && \$2 >= begin { print; found = 1 } END { exit !found }" /var/log/night/*.log' - "$begin" >>"$log/$guest.wrong"; then stop "$guest: a wrong answer after $kind"; fi
 	done
 }
 # metadata: the service of the DevStack is away for a minute, about twice an hour

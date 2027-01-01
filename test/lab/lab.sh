@@ -5,8 +5,7 @@
 #   test/lab/lab.sh [IMAGE...]      (default: Debian 13 and Ubuntu 24.04)
 #
 # Each image gets a machine, and they run side by side, with 2 GiB of memory each.
-# An image needs cloud-init, apt, and a kernel whose active LSMs include bpf. The
-# listeners of the tests are on the loopback of the machine: no real metadata
+# An image needs cloud-init, apt and GRUB. The listeners of the tests are on the loopback of the machine: no real metadata
 # service is asked. The logs are in build/lab.
 #
 # LXD_PROJECT, LXD_NETWORK and LXD_POOL say where the machines go (default: those
@@ -21,11 +20,22 @@ where=()
 [[ -z "${LXD_NETWORK:-}" ]] || where+=(--network "$LXD_NETWORK")
 [[ -z "${LXD_POOL:-}" ]] || where+=(--storage "$LXD_POOL")
 
+# up VM: waits for its agent
+up() { for _ in $(seq 90); do lxc exec "$1" -- true 2>/dev/null && return; sleep 2; done; return 1; }
+
 # try IMAGE VM: one machine, from its start to the end of the suites
 try() {
 	lxc launch "$1" "$2" --vm -c limits.cpu=4 -c limits.memory=2GiB "${where[@]}"
-	for _ in $(seq 90); do lxc exec "$2" -- true 2>/dev/null && break; sleep 2; done
+	up "$2"
 	lxc file push -q "$work/source.tar" "$work/go.tar" test/lab/inside.sh "$2/root/"
+	local status=0
+	lxc exec "$2" -- bash /root/inside.sh prepare || status=$?
+	if [[ "$status" -eq 10 ]]; then
+		lxc restart "$2"
+		up "$2"
+	elif [[ "$status" -ne 0 ]]; then
+		return "$status"
+	fi
 	lxc exec "$2" -- bash /root/inside.sh
 }
 

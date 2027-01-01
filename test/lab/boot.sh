@@ -3,7 +3,9 @@
 # restart between them: each looks at what the restart brought, and prepares the next.
 #
 # A unit asks as soon as units may bring up the network. Nobody listens, so the
-# client ends with 3 if it is refused, and with 4 if not.
+# client ends with 3 if it is refused, and with 4 if not. It asks before the network
+# stage of cloud-init ends, after which a new machine starts the guard: later, the guard
+# could come into force between its two programs.
 set -euo pipefail
 export PATH="$PATH:/usr/sbin"
 [[ "$(id -u)" == 0 ]] || { echo "run as root on a disposable Linux VM"; exit 1; }
@@ -51,7 +53,7 @@ case "$step" in
 		[Unit]
 		DefaultDependencies=no
 		After=network-pre.target local-fs.target
-		Before=network.target systemd-networkd.service NetworkManager.service
+		Before=network.target systemd-networkd.service NetworkManager.service cloud-init.service cloud-init-network.service
 		[Service]
 		Type=oneshot
 		TimeoutStartSec=30

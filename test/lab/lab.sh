@@ -31,6 +31,18 @@ where=()
 # up VM: waits for its agent
 up() { for _ in $(seq 90); do lxc exec "$1" -- true 2>/dev/null && return; sleep 2; done; return 1; }
 
+# again VM: a restart. While a machine stops, LXD can report it as "Error" for a moment
+# and refuse to start it; then it is started as soon as LXD accepts that.
+again() {
+	if ! lxc restart "$1"; then
+		for _ in $(seq 20); do
+			sleep 3
+			lxc start "$1" 2>/dev/null && break
+		done
+	fi
+	up "$1"
+}
+
 # try IMAGE VM: one machine, from its start to the end of the suites
 try() {
 	lxc launch "$1" "$2" --vm -c limits.cpu=4 -c limits.memory=2GiB "${where[@]}"
@@ -41,8 +53,7 @@ try() {
 	local status=0
 	lxc exec "$2" -- bash /root/inside.sh prepare || status=$?
 	if [[ "$status" -eq 10 ]]; then
-		lxc restart "$2"
-		up "$2"
+		again "$2"
 	elif [[ "$status" -ne 0 ]]; then
 		return "$status"
 	fi
@@ -50,7 +61,7 @@ try() {
 	# each step looks at what the restart brought, and prepares the next one
 	for step in 0 1 2 3 4 5 6; do
 		lxc exec "$2" -- bash /root/source/test/lab/boot.sh "$step"
-		[[ "$step" -eq 6 ]] || { lxc restart "$2"; up "$2"; }
+		[[ "$step" -eq 6 ]] || again "$2"
 	done
 	mkdir "$work/$2"
 	lxc file pull -q -r "$2/root/coverage" "$work/$2/"

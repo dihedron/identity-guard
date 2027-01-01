@@ -1,6 +1,6 @@
 # Stage 4c: programs that nobody can write, and Enterprise Linux 8
 
-- **Status:** Proposed, 2027-01-01. Nothing of it is built
+- **Status:** Approved, 2027-01-01. Not built yet
 - **Related specs:** [roadmap.md](roadmap.md), [persistence.md](persistence.md), [systems.md](systems.md), [acceptance.md](acceptance.md)
 
 ## 1. Goal

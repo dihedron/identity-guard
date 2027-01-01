@@ -6,14 +6,16 @@ Andrea Funtò
 :toclevels: 2
 :title-page:
 :source-highlighter: rouge
-:description: How to decide which programs reach the metadata service of a cloud machine
+:description: How to decide which users and programs of a machine reach which addresses
 
 [preface]
 == About this manual
 
 It describes identity-guard version {revnumber}, built on {revdate}: https://github.com/dihedron/identity-guard[].
 
-A cloud machine finds its configuration, and often credentials, at a fixed address, such as `169.254.169.254`. Every process on the machine can ask there. identity-guard lets in only the processes of the users that you choose, running the programs that you choose.
+Some addresses are meant for one program, but every process on the machine can connect to them. identity-guard lets in only the processes of the users that you choose, running the programs that you choose. You choose the addresses too, and all others stay as they are.
+
+The metadata service of a cloud is the example in most of this manual: a machine finds its configuration, and often credentials, at a fixed address, such as `169.254.169.254`. Nothing in identity-guard is made for this service alone. A server for secrets, a database, or the port for administration of a service on the machine itself are protected in the same way, with their own addresses in `destinations`. What is about the metadata service only says so.
 
 * <<Setup>> takes you from a machine to policies in force.
 * <<Operation>> is about changes, the log, and what to do when something is refused.

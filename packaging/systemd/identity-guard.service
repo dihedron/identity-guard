@@ -1,5 +1,5 @@
 [Unit]
-Description=Decides which users and programs reach the metadata service
+Description=Decides which users and programs reach protected addresses
 Documentation=https://github.com/dihedron/identity-guard
 # before anybody can ask: cloud-init has a network of its own before the others
 DefaultDependencies=no

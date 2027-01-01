@@ -1,24 +1,42 @@
 # identity-guard
 
-Lets only chosen users, running chosen programs, reach the metadata service of a cloud machine.
+Lets only chosen users, running chosen programs, reach chosen addresses from a Linux machine.
 
-Every process on a cloud machine can ask `169.254.169.254` for its configuration, and often for credentials. With identity-guard the kernel answers "operation not permitted" to all of them, except to those that you name:
+Some addresses are meant for one program, but every process on the machine can connect to them. A firewall knows addresses and ports, and perhaps users, but not which program asks. identity-guard does: you name the addresses, and for each of them who may reach it, with which program. To everybody else the kernel answers "operation not permitted".
+
+| What you protect | Who gets through, for example |
+| --- | --- |
+| The metadata service of a cloud, `169.254.169.254`, which often gives out credentials | The agent that proves the identity of the machine with it, such as the plugin of SPIRE |
+| A server for secrets, such as OpenBao or Vault | Its agent, and no other program of the same user |
+| A database | The application, and not a shell on the same machine |
+| The port for administration of a service on the machine itself, with `local: true` | The tool that belongs to it |
+
+This configuration does the first two:
 
 ```yaml
 destinations:
   metadata:
     - {proto: tcp, address: 169.254.169.254, ports: [80]}
+  secrets:
+    - {proto: tcp, address: 10.0.0.20, ports: [8200]}
 users:
   spire: {name: spire}
+  bao: {name: openbao}
 processes:
   openstack-plugin:
     path: /opt/spire/plugins/openstack-agent-plugin
     sha256: "<from sha256sum>"
+  bao-agent:
+    path: /opt/openbao/bao
+    sha256: "<from sha256sum>"
 policies:
   - {process: openstack-plugin, user: spire, destination: metadata, action: allow}
+  - {process: bao-agent, user: bao, destination: secrets, action: allow}
 ```
 
-Here only the agent plugin of SPIRE reaches the service, and only when the user `spire` runs it. Nobody else does: not `root`, and not `spire` with `curl`. All addresses that are not in `destinations` stay as they are: it is not a firewall that closes everything by default.
+Only the agent plugin of SPIRE reaches the metadata service, and only when the user `spire` runs it. Nobody else does: not `root`, and not `spire` with `curl`. The same holds for the server for secrets. All addresses that are not in `destinations` stay as they are: it is not a firewall that closes everything by default.
+
+It decides on the machine that it runs on, about connections that begin there. It does not protect a server from other machines. Destinations are single addresses, 256 at most, and neither names nor networks.
 
 There is no proxy: an allowed program talks to the real service. The decision is made in the kernel (eBPF programs at its security hooks) at each connection, and again at each read and write, so a connection that is passed on to another process is of no use to it. The policies stay in force when the service stops, fails or is upgraded, and at boot they are there before the network is.
 
@@ -72,7 +90,7 @@ Begin with `mode: observe` in the configuration. Nothing is refused then, and th
 level=WARN msg="would be refused" user=root uid=0 program=/usr/bin/curl pid=4211 target=169.254.169.254:80 reason="no policy" count=1
 ```
 
-The agent of your cloud may have a reason to ask, and then needs a policy. `cloud-init` needs none: see the manual for images of machines. When the log has nothing left that should get through, take `mode: observe` out and restart the service.
+If you protect the metadata service: the agent of your cloud may have a reason to ask, and then needs a policy. `cloud-init` needs none: see the manual for images of machines. When the log has nothing left that should get through, take `mode: observe` out and restart the service.
 
 | Command | What it does |
 | --- | --- |

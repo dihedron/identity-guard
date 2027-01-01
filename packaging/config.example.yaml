@@ -6,11 +6,15 @@
 mode: observe
 
 # Where: these addresses are closed to everyone, and the policies open them. All other
-# addresses stay as they are. Look up those of your cloud in the manual.
+# addresses stay as they are. This example protects the metadata service of a cloud, whose
+# addresses are in the manual. Any other address is protected in the same way.
 destinations:
   metadata:
     - {proto: tcp, address: 169.254.169.254, ports: [80]} # tcp or udp; ports can be the word any
     - {proto: tcp, address: "fe80::a9fe:a9fe", ports: [80]}
+
+  # a server for secrets, which needs a policy of its own below
+  # secrets: [{proto: tcp, address: 10.0.0.20, ports: [8200]}]
 
   # Google Cloud and Oracle Cloud have DNS and time at the same address. There, add this
   # and the policy for it below, or the machine finds no names any more.

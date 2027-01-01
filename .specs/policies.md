@@ -1,6 +1,6 @@
 # Stage 2b: the configuration in four lists
 
-- **Status:** Approved, 2027-01-01 (stage 2b)
+- **Status:** Approved and built, 2027-01-01 (stage 2b)
 - **Related specs:** [roadmap.md](roadmap.md), [destinations.md](destinations.md), [udp.md](udp.md)
 
 It takes the place of section 3 of [destinations.md](destinations.md). There is no release yet, so the format of today is not read any more.
@@ -62,7 +62,7 @@ The map `allowed` becomes `policies`. In its key, the inode and device 0 stand f
 
 At a protected address it looks for the four combinations of this or any process with this or any user. One that denies is the end; else one that allows lets through; else it is refused. Traffic to other addresses does not get this far, and costs what it costs today.
 
-The real and the effective user have to be the same, as today, unless the policy is for any user. If the kernel cannot tell who asks, the answer is no.
+The real and the effective user have to be the same, as today, unless the policy is for any user. With two different ones, a `deny` for either of them counts. If the kernel cannot tell who asks, the answer is no.
 
 The log has a new reason, `denied`, for a refusal that a `deny` made.
 

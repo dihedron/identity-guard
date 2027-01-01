@@ -15,7 +15,7 @@ It describes identity-guard version {revnumber}, built on {revdate}: https://git
 
 A cloud machine finds its configuration, and often credentials, at a fixed address, such as `169.254.169.254`. Every process on the machine can ask there. identity-guard lets in only the processes of the users that you choose, running the programs that you choose.
 
-* <<Setup>> takes you from a machine to a policy in force.
+* <<Setup>> takes you from a machine to policies in force.
 * <<Operation>> is about changes, the log, and what to do when something is refused.
 * <<Architecture and design>> says how it works and what it does not cover.
 
@@ -55,13 +55,13 @@ sudo tune2fs -O verity "$(findmnt -no SOURCE /)"
 
 === Who uses the service today
 
-Without a grant a program is refused, and this includes the ones that the cloud put there: `cloud-init`, the agent of the cloud, and tools that fetch credentials, such as the command line of the cloud. <<Watching first>> shows how to find them all before anything is refused.
+Without a policy that allows it a program is refused, and this includes the ones that the cloud put there: `cloud-init`, the agent of the cloud, and tools that fetch credentials, such as the command line of the cloud. <<Watching first>> shows how to find them all before anything is refused.
 
-A grant is for a program in the ELF format. For a script the program is the interpreter, and a grant for an interpreter is a grant for every script: write a small program instead that asks for the one thing that is needed.
+A policy is for a program in the ELF format. For a script the program is the interpreter, and to allow an interpreter is to allow every script: write a small program instead that asks for the one thing that is needed.
 
 === The programs
 
-Each program gets a directory and a file that only root can write, and is then sealed with fs-verity. Nobody can change a sealed file, not even root; it can only be replaced, and a replacement has no grant.
+Each program gets a directory and a file that only root can write, and is then sealed with fs-verity. Nobody can change a sealed file, not even root; it can only be replaced, and no policy allows the replacement.
 
 [source,bash]
 ----
@@ -103,10 +103,10 @@ ip -6 route get fd00:ec2::254
 
 [IMPORTANT]
 ====
-Google Cloud and Oracle Cloud have their DNS server and their time server at the address of the metadata service. Both need UDP, and grants are for TCP only. So enforcing the policy for this address stops the machine from looking up names and from setting its clock, unless it asks other servers. Look at `resolvectl status` or `/etc/resolv.conf`, and at `chronyc sources`, first. `mode: observe` shows such refusals with the reason `not TCP`.
+Google Cloud and Oracle Cloud have their DNS server and their time server at the address of the metadata service. Both need UDP, and policies are for TCP only. So enforcing them for this address stops the machine from looking up names and from setting its clock, unless it asks other servers. Look at `resolvectl status` or `/etc/resolv.conf`, and at `chronyc sources`, first. `mode: observe` shows such refusals with the reason `not TCP`.
 ====
 
-=== The policy
+=== The policies
 
 [source,bash]
 ----
@@ -119,36 +119,44 @@ sudo identity-guard config check
 [source,yaml]
 ----
 mode: observe
-destinations:
+
+destinations: <1>
   metadata:
-    addresses: [169.254.169.254, "fd00:ec2::254"]
-    tcp: [80]
-  containers:
-    addresses: [169.254.170.2]
-    tcp: [80]
-executables:
-  agent:
-    path: /opt/metadata-clients/agent
+    - {proto: tcp, address: 169.254.169.254, ports: [80]}
+    - {proto: tcp, address: "fe80::a9fe:a9fe", ports: [80]}
+
+users: <2>
+  spire: {name: spire}
+  backup: {uid: 998}
+
+processes: <3>
+  openstack-plugin:
+    path: /opt/spire/plugins/agent
     sha256: "<64 digits from sha256sum>"
   tool:
-    path: /opt/metadata-clients/tool
+    path: /opt/clients/tool
     sha256: "<64 digits from sha256sum>"
-users:
-  root:
-    agent: [metadata]
-    tool: [metadata, containers]
-  deploy:
-    tool: [containers]
+
+policies: <4>
+  - {process: openstack-plugin, user: spire, destination: metadata, action: allow}
+  - {process: tool, user: any, destination: metadata, action: allow}
+  - {process: tool, user: backup, destination: metadata, action: deny}
 ----
+<1> Where. These addresses are closed to everyone, and policies open them. All other addresses stay as they are.
+<2> Who: an account by its name, or by its number.
+<3> With what.
+<4> What is allowed. Here the plugin runs as `spire`, and the tool is for everyone but one.
 
 `config check` prints what it means:
 
 ----
-USER    PROGRAM                      DESTINATION  ADDRESSES                       TCP
-deploy  /opt/metadata-clients/tool   containers   169.254.170.2                   80
-root    /opt/metadata-clients/agent  metadata     169.254.169.254, fd00:ec2::254  80
-root    /opt/metadata-clients/tool   metadata     169.254.169.254, fd00:ec2::254  80
-root    /opt/metadata-clients/tool   containers   169.254.170.2                   80
+DESTINATION  USER     PROCESS                   ACTION  PROTO  ADDRESS          PORTS
+metadata     any      /opt/clients/tool         allow   tcp    169.254.169.254  80
+metadata     any      /opt/clients/tool         allow   tcp    fe80::a9fe:a9fe  80
+metadata     uid 998  /opt/clients/tool         deny    tcp    169.254.169.254  80
+metadata     uid 998  /opt/clients/tool         deny    tcp    fe80::a9fe:a9fe  80
+metadata     spire    /opt/spire/plugins/agent  allow   tcp    169.254.169.254  80
+metadata     spire    /opt/spire/plugins/agent  allow   tcp    fe80::a9fe:a9fe  80
 ----
 
 .The fields of the configuration
@@ -160,59 +168,48 @@ root    /opt/metadata-clients/tool   containers   169.254.170.2                 
 | `enforce`
 | `observe` refuses nothing and reports what it would refuse. See <<Watching first>>
 
-| `destinations.NAME.addresses`
+| `destinations.NAME`
 |
-| Addresses to protect, of IPv4 or IPv6. No networks and no names. An IPv4 address covers its form in IPv6 (`::ffff:a.b.c.d`) as well, and a link-local one (`fe80::`) is protected on every interface: write it without `%eth0`
+| A list of addresses, each with `proto`, `address` and `ports`
 
-| `destinations.NAME.tcp`
+| `proto`
 |
-| The TCP ports for those who have a grant, or the word `any`. The other ports at these addresses are closed to everybody
+| `tcp`. Everything else to these addresses is refused
+
+| `address`
+|
+| An address of IPv4 or IPv6. No network and no name. An IPv4 address covers its form in IPv6 (`::ffff:a.b.c.d`) as well, and a link-local one (`fe80::`) is protected on every interface: write it without `%eth0`
+
+| `ports`
+|
+| A list of ports that policies can open, or the word `any`. The other ports at this address are closed to everyone
+
+| `users.NAME`
+|
+| An account: its `name` in `/etc/passwd`, or its `uid`. Use the number for the users of a directory service
+
+| `processes.NAME`
+|
+| A program: its `path` and its `sha256`
+
+| `policies`
+|
+| A list. Each has a `process`, a `user` and a `destination`, which are names from the other lists, and an `action`: `allow` or `deny`. The process and the user can be the word `any`
 
 | `io_uring.mode`
 | `compatible`
 | See <<io_uring>>
-
-| `executables.NAME`
-|
-| A program: its `path` and its `sha256`
-
-| `users.NAME.PROGRAM`
-|
-| The destinations that this user may reach with this program
 |===
 
-A destination that nobody has a grant for is closed to everybody. An address can be in several destinations, with other ports in each.
+What no policy allows is refused. So a destination without a policy is closed to everyone, and `deny` is only for exceptions from an `any`. It wins over `allow`, and the order of the policies does not count.
 
-A field or a name that the program does not know is an error, and so is a program that no user has. The most are 256 addresses, and 16384 grants, counted for each user, program, address and port.
+Take care with `any`:
 
-.From `target` to `destinations`
-[cols="1,1",options="header"]
-|===
-| Before | Now
+* `process: any` allows every script and shell of this user. It can be right for an account that does nothing else.
+* A `deny` for a program does not work beside an `allow` for any process, as a copy of the program is another file. identity-guard refuses such a configuration. Deny the user instead.
+* The log has a warning for each such policy at every start.
 
-a|
-[source,yaml]
-----
-target:
-  address: 169.254.169.254
-  port: 80
-users:
-  root: [agent]
-----
-a|
-[source,yaml]
-----
-destinations:
-  metadata:
-    addresses: [169.254.169.254]
-    tcp: [80]
-users:
-  root:
-    agent: [metadata]
-----
-|===
-
-The port `0` is now `any`, and there is no address any more that is protected without being in the configuration.
+A field or a name that is not known is an error, and so is a user or a process without a policy. The most are 256 addresses, and 16384 policies, counted for each address and port.
 
 === The service
 
@@ -222,22 +219,22 @@ sudo systemctl enable --now identity-guard
 sudo journalctl -u identity-guard
 ----
 
-The policy is in force when the log says `enforcing`. systemd knows it too: a unit with `After=identity-guard.service` starts only then.
+The policies are in force when the log says `enforcing`. systemd knows it too: a unit with `After=identity-guard.service` starts only then.
 
 === Watching first
 
 With `mode: observe` nothing is refused. What would be refused is in the log:
 
 ----
-level=WARN msg="would be refused" user=root uid=0 program=/usr/bin/curl pid=4211 target=169.254.169.254:80 reason="no grant" count=1
+level=WARN msg="would be refused" user=root uid=0 program=/usr/bin/curl pid=4211 target=169.254.169.254:80 reason="no policy" count=1
 ----
 
 . Let it run for some days, and restart the machine once, as some programs ask only at boot.
 . Look at what is there: `journalctl -u identity-guard | grep refused`.
-. Give a grant to what has a reason to ask, and restart the service.
+. Write a policy for what has a reason to ask, and restart the service.
 . When nothing is left that should get through, take `mode: observe` out of the configuration and restart the service.
 
-Then try both sides: a program with a grant, and one without.
+Then try both sides: a program that a policy allows, and another one.
 
 [source,bash]
 ----
@@ -248,7 +245,7 @@ sudo -u nobody curl http://169.254.169.254/
 
 == Operation
 
-=== Changing the policy or a program
+=== Changing a policy or a program
 
 The configuration and the programs are read at the start, so every change needs a restart. A new version of a program is a new file, with its own seal and its own sum:
 
@@ -261,20 +258,21 @@ During the restart the addresses are open to everybody, for a moment.
 
 === When the service does not run
 
-The policy ends with the service. systemd starts the service again after a failure, and gives up after a few failures in a row, as when the configuration or a program is wrong: `config check` says why. If the addresses must stay closed at such times too, close them with a firewall rule as well.
+The policies end with the service. systemd starts the service again after a failure, and gives up after a few failures in a row, as when the configuration or a program is wrong: `config check` says why. If the addresses must stay closed at such times too, close them with a firewall rule as well.
 
 === When a program is refused
 
 It gets the error `EPERM`, "Operation not permitted", and the log has a line with the user, the program, the target and the reason:
 
 ----
-level=WARN msg=refused user=www-data uid=33 program=/usr/bin/curl pid=4211 target=169.254.169.254:80 reason="no grant" count=1
+level=WARN msg=refused user=www-data uid=33 program=/usr/bin/curl pid=4211 target=169.254.169.254:80 reason="no policy" count=1
 ----
 
-`no grant`:: This user may not reach this address with this program. If you think that it may: a copy is another file, and so is the version that an update installed after the start. If the program starts another one that makes the connection, that one needs the grant.
+`no policy`:: This user may not reach this address with this program. If you think that it may: a copy is another file, and so is the version that an update installed after the start. If the program starts another one that makes the connection, that one needs the policy.
 `port`:: This user may reach the address with this program, but at another port.
 `not TCP`:: Nobody may reach a protected address with another protocol. Names that can no longer be looked up are a sign of it: see <<The addresses>>.
-`real and effective user differ`:: Both have to be the user in the configuration.
+`real and effective user differ`:: Both have to be the user in the policy, unless it is for any user.
+`denied`:: A policy with the action `deny` is for this user and this program.
 `not known`:: The kernel could not tell who asks, or for what.
 
 `program` is the path, or only the name of the file if the process had ended before identity-guard could ask. `pid` is the process of the first refusal.
@@ -300,7 +298,7 @@ Programs can hand their input and output to the kernel with io_uring. The checks
 === The command line
 
 `identity-guard config check [-c FILE]`:: Checks the configuration, the users and the programs, prints who may reach what, and loads nothing. Needs root.
-`identity-guard service start [-c FILE]`:: Puts the policy in force until `SIGINT` or `SIGTERM`. This is what the unit of systemd runs.
+`identity-guard service start [-c FILE]`:: Puts the policies in force until `SIGINT` or `SIGTERM`. This is what the unit of systemd runs.
 `identity-guard version [-v] [-u]`:: Prints the version. `-v` adds the build, and `-u` asks GitHub for a newer release.
 
 The exit status is 0 for success, 1 for a failure and 3 for a wrong command line.
@@ -309,16 +307,17 @@ The exit status is 0 for success, 1 for a failure and 3 for a wrong command line
 
 === The two halves
 
-The *loader* is a program in Go. It reads the configuration, verifies the programs, loads the policy into the kernel and then waits. It never sees a connection.
+The *loader* is a program in Go. It reads the configuration, verifies the programs, loads the policies into the kernel and then waits. It never sees a connection.
 
-The *policy* is a set of small eBPF programs in C, attached to the security hooks of the kernel, where SELinux and AppArmor have theirs. It makes each decision, and it has two tables to do so: the protected addresses, and the grants. Both are frozen before the policy is attached. It is compiled into the program, so that the two always fit together. Two more tables hold what was refused, for the log; the decision does not depend on them.
+The *other half* is a set of small eBPF programs in C, attached to the security hooks of the kernel, where SELinux and AppArmor have theirs. It makes each decision, and it has two tables to do so: the protected addresses, and the policies. Both are frozen before the hooks are attached. It is compiled into the program, so that the two always fit together. Two more tables hold what was refused, for the log; the decision does not depend on them.
 
 === A decision
 
-. Is this a socket, and is its peer, or the address that is asked for, a protected one? If not, the policy has nothing to say. Nearly all traffic ends here, before anybody asks who acts.
+. Is this a socket, and is its peer, or the address that is asked for, a protected one? If not, identity-guard has nothing to say. Nearly all traffic ends here, before anybody asks who acts.
 . Is it TCP? If not, refused.
-. Are the real and the effective user the same?
-. Is there a grant for this user, the file that this process runs, this address and this port? The file is known by its device and its inode.
+. Who acts? That is the user, and the file that this process runs, which is known by its device and its inode.
+. Does a policy for this address and port deny it, for this or any user and this or any process? Then refused.
+. Does one allow it? If not, refused. If the real and the effective user are not the same, only policies for any user count here.
 
 If the kernel cannot tell one of these, the answer is no. If another security module said no before, that stands.
 
@@ -342,11 +341,11 @@ The sum in the configuration is compared once, at the start. fs-verity then guar
 
 === What it does not cover
 
-* *An administrator of the machine.* Who can load eBPF programs or change the network can take the policy away.
-* *What a program with a grant does.* If it can be made to run the code or pass on the answers of somebody else, the grant works for them too. Keep such programs small, and never give a grant to a shell.
+* *An administrator of the machine.* Who can load eBPF programs or change the network can take the policies away.
+* *What an allowed program does.* If it can be made to run the code or pass on the answers of somebody else, the policy works for them too. Keep such programs small, and never allow a shell.
 * *Other ways to the service:* an address that is not in the configuration, a relay on another machine, a gateway that translates an address of its own into that of the service (as NAT64 does), or packets that a privileged process makes itself.
-* *A service on the machine itself.* If a protected address belongs to the machine, as with an agent that gives credentials to containers, a program on the same machine may use this address for its own end of the connection, too. Then the service needs a grant to answer, with `any` port. Connections from containers with a network of their own are not concerned.
-* *Every path through the kernel.* The policy covers the hooks above, which the tests try on real kernels. Parts of the kernel that do not ask these hooks are not covered.
-* *Connections that are already open* are not closed. They are of no more use to a process without a grant.
+* *A service on the machine itself.* If a protected address belongs to the machine, as with an agent that gives credentials to containers, a program on the same machine may use this address for its own end of the connection, too. Then the service needs a policy to answer, for a destination with `any` port. Connections from containers with a network of their own are not concerned.
+* *Every path through the kernel.* identity-guard covers the hooks above, which the tests try on real kernels. Parts of the kernel that do not ask these hooks are not covered.
+* *Connections that are already open* are not closed. They are of no more use to a process that no policy allows.
 
 Use it together with a firewall, and with version 2 of the metadata service, or what your cloud has like it.

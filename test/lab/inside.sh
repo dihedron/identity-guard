@@ -13,7 +13,7 @@ if [[ "${1:-}" == prepare ]]; then
 	exit 10
 fi
 apt-get update -qq
-apt-get install -y -qq fsverity gcc pkg-config liburing-dev python3 btrfs-progs >/dev/null
+apt-get install -y -qq fsverity gcc pkg-config liburing-dev python3 python3-yaml btrfs-progs >/dev/null
 
 # shellcheck source=/dev/null
 . /etc/os-release

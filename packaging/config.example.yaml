@@ -1,36 +1,33 @@
-# Put the sums that sha256sum prints for the sealed programs (fsverity enable) in the
+# Put the sum that sha256sum prints for the sealed program (fsverity enable) in the
 # place of the words below: until then "identity-guard config check" fails.
 
-# enforce: refuse whatever has no grant. This is the default.
+# enforce: refuse whatever no policy allows. This is the default.
 # observe: refuse nothing, and log what would be refused. Begin with it.
 mode: observe
 
-# All that is protected. Look up the addresses of your cloud in the manual: there may
-# be one of IPv6, too. On some clouds the same address has DNS and time, which need
-# UDP and get refused.
+# Where: these addresses are closed to everyone, and the policies open them. All other
+# addresses stay as they are. Look up those of your cloud in the manual.
 destinations:
   metadata:
-    addresses: ["169.254.169.254"]
-    tcp: [80] # or the word any
+    - {proto: tcp, address: 169.254.169.254, ports: [80]} # or the word any
+    - {proto: tcp, address: "fe80::a9fe:a9fe", ports: [80]}
+
+# Who: an account by its name, or by its number (uid: 998).
+users:
+  spire: {name: spire}
+
+# With what.
+processes:
+  openstack-plugin:
+    path: /opt/spire/plugins/openstack-agent-plugin
+    sha256: "REPLACE_WITH_64_HEX_CHARACTERS"
+
+# process and user can be the word any. The action is allow or deny, and deny wins.
+policies:
+  - {process: openstack-plugin, user: spire, destination: metadata, action: allow}
 
 # compatible: unchanged io_uring behavior; no extra hooks attached.
 # audit: observe SQPOLL and explicit credential selections (host-wide).
 # strict: deny both (host-wide); ordinary io_uring remains available.
 io_uring:
   mode: compatible
-
-executables:
-  agent:
-    path: "/opt/metadata-clients/agent"
-    sha256: "REPLACE_WITH_64_HEX_CHARACTERS"
-  tool:
-    path: "/opt/metadata-clients/tool"
-    sha256: "REPLACE_WITH_64_HEX_CHARACTERS"
-
-# who: {with which program: [to where]}
-users:
-  root:
-    agent: [metadata]
-    tool: [metadata]
-  deploy:
-    tool: [metadata]

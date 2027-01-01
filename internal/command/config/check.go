@@ -58,13 +58,13 @@ func (cmd *Check) Execute(args []string) error {
 	if err := c.Table(os.Stdout); err != nil {
 		return fmt.Errorf("write the table: %w", err)
 	}
-	slog.Info("the policy is valid", Summary(c, v)...)
+	slog.Info("the configuration is valid", Summary(c)...)
 	return nil
 }
 
 // Summary is a policy in the attributes of a line in the log.
-func Summary(c config.Config, v *guard.Verified) []any {
-	return []any{"mode", c.Mode, "addresses", len(c.Addresses()), "grants", v.Count, "io_uring", c.IOUring.Mode}
+func Summary(c config.Config) []any {
+	return []any{"mode", c.Mode, "addresses", len(c.Addresses()), "policies", len(c.Policies), "io_uring", c.IOUring.Mode}
 }
 
 // NoArguments refuses what follows the options, as a mistyped option would

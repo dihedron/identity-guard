@@ -4,7 +4,7 @@ Documentation=https://github.com/dihedron/identity-guard
 After=network.target
 
 [Service]
-# ready means that the policy is in force: what starts after this unit finds it so
+# ready means that the policies are in force: what starts after this unit finds it so
 Type=notify
 ExecStart=/usr/bin/identity-guard service start
 Restart=on-failure
@@ -12,7 +12,7 @@ RestartSec=1s
 LimitMEMLOCK=infinity
 UMask=0077
 
-# what it needs of root: to load the policy, and to ask which program a process runs
+# what it needs of root: to load the policies, and to ask which program a process runs
 CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_SYS_PTRACE
 NoNewPrivileges=yes
 LockPersonality=yes

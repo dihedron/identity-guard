@@ -32,21 +32,48 @@ for name in a b c unlisted; do fsverity enable "$dir/$name"; done
 hash="$(sha256sum "$dir/a" | cut -d' ' -f1)"
 cat > "$dir/config.yaml" <<YAML
 destinations:
-  first: {addresses: [127.0.0.2, "fd00:6967::2", "fe80::a9fe:a9fe"], tcp: [18080]}
-  second: {addresses: [127.0.0.3, "fd00:6967::3"], tcp: [18079, 18080]}
-  closed: {addresses: [127.0.0.4], tcp: any}
-executables:
+  first:
+    - {proto: tcp, address: 127.0.0.2, ports: [18080]}
+    - {proto: tcp, address: "fd00:6967::2", ports: [18080]}
+    - {proto: tcp, address: "fe80::a9fe:a9fe", ports: [18080]}
+  second:
+    - {proto: tcp, address: 127.0.0.3, ports: [18079, 18080]}
+    - {proto: tcp, address: "fd00:6967::3", ports: [18079, 18080]}
+  closed: [{proto: tcp, address: 127.0.0.4, ports: any}]
+  shared: [{proto: tcp, address: 127.0.0.5, ports: [18080]}]
+  tool: [{proto: tcp, address: 127.0.0.6, ports: any}]
+  home: [{proto: tcp, address: 127.0.0.7, ports: [18079]}]
+users:
+  root: {uid: 0}
+  nobody: {name: nobody}
+  daemon: {name: daemon}
+processes:
   a: {path: "$dir/a", sha256: "$hash"}
   b: {path: "$dir/b", sha256: "$hash"}
   c: {path: "$dir/c", sha256: "$hash"}
-users:
-  root: {a: [first], b: [first, second], c: [second]}
-  nobody: {c: [first]}
-  daemon: {b: [first], c: [first, second]}
+policies:
+  - {process: a, user: root, destination: first, action: allow}
+  - {process: b, user: root, destination: first, action: allow}
+  - {process: b, user: root, destination: second, action: allow}
+  - {process: c, user: root, destination: second, action: allow}
+  - {process: c, user: nobody, destination: first, action: allow}
+  - {process: b, user: daemon, destination: first, action: allow}
+  - {process: c, user: daemon, destination: first, action: allow}
+  - {process: c, user: daemon, destination: second, action: allow}
+  # everyone but one
+  - {process: any, user: any, destination: shared, action: allow}
+  - {process: any, user: daemon, destination: shared, action: deny}
+  # one program for everyone but one
+  - {process: a, user: any, destination: tool, action: allow}
+  - {process: a, user: nobody, destination: tool, action: deny}
+  # one user with whatever
+  - {process: any, user: nobody, destination: home, action: allow}
 YAML
 "$dir/guard" config check --config "$dir/config.yaml" | tee "$dir/table"
-grep -qE "^daemon +$dir/c +second +127.0.0.3, fd00:6967::3 +18079, 18080$" "$dir/table"
-grep -qE "^\(nobody\) +closed +127.0.0.4 +any$" "$dir/table"
+grep -qE "^second +daemon +$dir/c +allow +tcp +fd00:6967::3 +18079, 18080$" "$dir/table"
+grep -qE "^shared +daemon +any +deny +tcp +127.0.0.5 +18080$" "$dir/table"
+grep -qE "^closed +\(everyone\) +closed +tcp +127.0.0.4 +any$" "$dir/table"
+python3 test/lab/model.py "$dir/config.yaml" >"$dir/matrix"
 sed "s/$hash/$(printf '%064d' 0)/g" "$dir/config.yaml" > "$dir/bad.yaml"
 if "$dir/guard" config check --config "$dir/bad.yaml"; then
   echo "bad SHA-256 accepted"; exit 1
@@ -59,24 +86,11 @@ for _ in $(seq 1 50); do
   if [[ "$("$dir/a" 2>/dev/null || true)" == CONNECTED ]]; then break; fi
   sleep .1
 done
-# An address, the destination that it belongs to, and how the kernel writes it. Those
-# without a destination are not protected.
-places="127.0.0.2 first
-[::ffff:127.0.0.2] first
-[fd00:6967::2] first
-[fe80::a9fe:a9fe%ig0] first
-[fe80::a9fe:a9fe%ig1] first
-127.0.0.3 second
-[::ffff:127.0.0.3] second
-[fd00:6967::3] second
-127.0.0.4 closed
-127.0.0.1 -
-[::1] -"
 # Before the guard an unlisted test client can connect to every listener: a refusal
 # later on is not simply because nobody listens there.
-while read -r address _; do
-  for port in 18079 18080; do [[ "$("$dir/unlisted" -address "$address:$port")" == CONNECTED ]]; done
-done <<<"$places"
+while read -r _ _ _ address; do
+  [[ "$("$dir/unlisted" -address "$address" </dev/null)" == CONNECTED ]]
+done < <(grep ' root unlisted ' "$dir/matrix")
 
 start_guard() {
   "$dir/guard" service start --config "$1" > "$dir/guard.log" 2>&1 &
@@ -108,33 +122,26 @@ denied() {
   echo "DENY $user $exe $*"
 }
 
-# granted USER EXE: the destinations of the configuration above
-granted() {
-  case "$1 $2" in
-    "root a" | "nobody c" | "daemon b") echo first ;;
-    "root b" | "daemon c") echo first second ;;
-    "root c") echo second ;;
-  esac
-}
-
 start_guard "$dir/config.yaml"
-grep -q 'msg="nobody has a grant for this destination" destination=closed' "$dir/guard.log"
+grep -q 'msg="nobody may reach this destination" destination=closed' "$dir/guard.log"
+[[ "$(grep -c 'msg="a policy allows more than one process of one user"' "$dir/guard.log")" == 3 ]]
 # Every user, with every program, at every address and port.
-for user in root nobody daemon; do
-  for exe in a b c unlisted; do
-    while read -r address destination; do
-      for port in 18079 18080; do
-        verdict=denied
-        if [[ "$destination" == - ]]; then
-          verdict=allowed
-        elif grep -qw -- "$destination" <<<"$(granted "$user" "$exe")" && [[ "$destination $port" != "first 18079" ]]; then
-          verdict=allowed
-        fi
-        "$verdict" "$user" "$exe" -address "$address:$port" </dev/null
-      done
-    done <<<"$places"
-  done
-done
+while read -r verdict user exe address; do
+  "$verdict" "$user" "$exe" -address "$address" </dev/null
+done <"$dir/matrix"
+# Two users at once: what one of them may do is not enough, and what is denied to one
+# of them is denied.
+as() {
+  local code=0 ruid=$1 euid=$2
+  shift 2
+  setpriv --ruid "$(id -u "$ruid")" --euid "$(id -u "$euid")" "$@" >/dev/null || code=$?
+  echo "$code"
+}
+[[ "$(as nobody root "$dir/a" -address 127.0.0.2:18080)" == 3 ]]
+[[ "$(as nobody root "$dir/c" -address 127.0.0.2:18080)" == 3 ]]
+[[ "$(as nobody root "$dir/unlisted" -address 127.0.0.5:18080)" == 0 ]]
+[[ "$(as daemon root "$dir/unlisted" -address 127.0.0.5:18080)" == 3 ]]
+[[ "$(as root daemon "$dir/unlisted" -address 127.0.0.5:18080)" == 3 ]]
 
 runuser -u nobody -- "$dir/unlisted" -address 127.0.0.1:18080 -io
 runuser -u nobody -- "$dir/unlisted" -address '[::1]:18080' -io
@@ -155,7 +162,7 @@ for address in 127.0.0.2:18080 '[::ffff:127.0.0.2]:18080' '[fd00:6967::2]:18080'
   # Root is not implicitly exempt even when using an inherited socket.
   "$dir/a" -address "$address" -handoff "$dir/unlisted" -via inherit -expect-deny
 done
-# A grant for one destination is none for the other, in the same hands.
+# A policy for one destination is none for the other, in the same hands.
 for address in 127.0.0.3:18080 '[fd00:6967::3]:18080'; do
   for via in inherit rights; do
     runuser -u daemon -- "$dir/c" -address "$address" -handoff "$dir/b" -via "$via" -expect-deny
@@ -164,7 +171,7 @@ done
 stop_guard
 
 # Any port; the identity policy remains in place.
-sed '/first:/s/tcp: .18080./tcp: any/' "$dir/config.yaml" > "$dir/all-ports.yaml"
+sed '/^  first:/,/^  second:/s/ports: .18080./ports: any/' "$dir/config.yaml" > "$dir/all-ports.yaml"
 start_guard "$dir/all-ports.yaml"
 for address in 127.0.0.2:18079 '[fd00:6967::2]:18079'; do
   allowed root a -address "$address"

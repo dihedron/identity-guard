@@ -15,14 +15,14 @@ The kernel decides, in LSM hooks that eBPF programs attach to. There is no proxy
 
 Not here: a general firewall, rules about HTTP methods or paths, and protection against an administrator of the machine.
 
-## 2. The policy
+## 2. The policies
 
 | Rule | |
 | --- | --- |
-| Destination | Addresses of IPv4 and IPv6, and the TCP ports for those with a grant: a list, or any |
-| Grant | A user, a program and a destination. What is not granted is refused, and an address of a destination without grants is closed to everybody |
-| User | The real and the effective UID of the process are both that of the user. `root` has no exception |
-| Program | The file that the process runs, known by its device and inode |
+| Destination | Addresses of IPv4 and IPv6, each with its TCP ports: a list, or any |
+| Policy | A process, a user, a destination, and whether to allow or deny. The process and the user can be any. What no policy allows is refused, and one that denies wins ([policies.md](policies.md)) |
+| User | The real and the effective UID of the process are both that of the user, unless the policy is for any. `root` has no exception |
+| Process | The file that the process runs, known by its device and inode |
 | Another port at a protected address | Refused to everybody |
 | Anything but TCP at a protected address, where a hook sees the address | Refused to everybody |
 | Other addresses | Not touched |
@@ -38,18 +38,12 @@ YAML, one document. An unknown field, a field that comes twice or a second docum
 | Field | Default | Rule |
 | --- | --- | --- |
 | `mode` | `enforce` | `enforce`, or `observe`, which refuses nothing ([visibility.md](visibility.md)); not with `strict` of io_uring |
-| `destinations.NAME.addresses` | | Of one machine each; no zone, and no IPv4 in IPv6 |
-| `destinations.NAME.tcp` | | Ports from 1 to 65535, or `any`. No address has the same port twice |
+| `destinations`, `users`, `processes`, `policies` | | The rules are in [policies.md](policies.md) |
 | `io_uring.mode` | `compatible` | `compatible`, `audit` or `strict` (section 6) |
-| `executables.NAME.path` | | Absolute and clean; no path twice |
-| `executables.NAME.sha256` | | 64 hexadecimal digits |
-| `users.NAME.PROGRAM` | | A list of names from `destinations`, none twice, at least one |
 
-- Every executable is granted to somebody.
-- At most 256 addresses, and 16384 grants, counted for each user, program, address and port.
-- `target`, which was once the only destination, is an error that says what to write.
+- At most 256 addresses, and 16384 policies, counted for each address and port.
 - Two users with the same UID are refused.
-- Users are looked up in `/etc/passwd`, once, at the start: the program is static and asks no directory service.
+- Users with a name are looked up in `/etc/passwd`, once, at the start: the program is static and asks no directory service.
 
 ## 4. What is verified at the start
 
@@ -61,7 +55,7 @@ Everything is verified before anything is loaded; one failure stops the start.
 4. Its SHA-256 is that of the configuration.
 5. `stat` gives the device number that the kernel has for its mount. btrfs does not, and is refused.
 
-The files stay open while the policy is in force, so that no other file can get their inodes.
+The files stay open while the policies are in force, so that no other file can get their inodes.
 
 ## 5. In the kernel
 
@@ -75,13 +69,13 @@ The files stay open while the policy is in force, so that no other file can get 
 
 - A refusal of another LSM before this one stands.
 - If the kernel cannot read what the decision needs, the operation is refused.
-- The maps with the policy are frozen before the programs are attached.
-- The programs are not pinned: the policy ends with the process.
+- The maps with the policies are frozen before the programs are attached.
+- The programs are not pinned: the policies end with the process.
 
 | Map | Key | Value |
 | --- | --- | --- |
 | `settings` | 0 | Whether it only observes |
-| `protected`, `allowed` | | The addresses and the grants ([destinations.md](destinations.md)) |
+| `protected`, `policies` | | The addresses ([destinations.md](destinations.md)) and the policies ([policies.md](policies.md)) |
 | `refusals`, `refused`, `refusal_events` | | For the log only ([visibility.md](visibility.md)) |
 
 `internal/guard` has the same layouts in Go. `TestMapABI` and `TestObjectABI` compare them.
@@ -103,7 +97,7 @@ Of the reports at most ten in five seconds are in the log, and the counters are 
 | Command | |
 | --- | --- |
 | `identity-guard config check [--config FILE]` | Sections 3 and 4, and nothing is loaded. As root |
-| `identity-guard service start [--config FILE]` | The same, then the policy is in force until `SIGINT` or `SIGTERM` |
+| `identity-guard service start [--config FILE]` | The same, then the policies are in force until `SIGINT` or `SIGTERM` |
 | `identity-guard version [-v] [-u]` | As in the other programs of this family |
 
 The status is 0 for success, 1 for a failure and 3 for a wrong command line.
@@ -112,13 +106,13 @@ The status is 0 for success, 1 for a failure and 3 for a wrong command line.
 
 | Threat | What is done | What remains |
 | --- | --- | --- |
-| A program of any user asks for the credentials of the machine, for example after a flaw in a web application | No grant, no connection | Programs that have a grant |
-| A granted program is replaced or changed | Inode, fs-verity, SHA-256, and directories of root | What the program loads at run time: use static programs |
-| A connection is passed on to another process | The process that uses it is checked | Data that a granted program passes on |
-| A granted program is made to do somebody else's work | Nothing | Grants only for small programs made for the purpose, never for a shell or an interpreter |
+| A program of any user asks for the credentials of the machine, for example after a flaw in a web application | No policy, no connection | Programs that a policy allows |
+| An allowed program is replaced or changed | Inode, fs-verity, SHA-256, and directories of root | What the program loads at run time: use static programs |
+| A connection is passed on to another process | The process that uses it is checked | Data that an allowed program passes on |
+| An allowed program is made to do somebody else's work | Nothing | Policies only for small programs made for the purpose, never for a shell or an interpreter |
 | The service is stopped or fails | systemd starts it again | No protection meanwhile, nor before it starts |
 | The machine has the service at another address too | The manual lists those of the large clouds | An address that is not in the configuration |
-| An administrator of the machine | Nothing | Root can take the policy away |
+| An administrator of the machine | Nothing | Root can take the policies away |
 | Ways in the kernel that pass by these hooks | The lab tries those of sections 5 and 6 | Others; a firewall beside it is no luxury |
 
 ## 9. Tests

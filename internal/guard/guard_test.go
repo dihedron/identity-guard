@@ -20,7 +20,7 @@ func TestMapABI(t *testing.T) {
 	for name, c := range map[string]struct {
 		value any
 		want  int
-	}{"grant": {Key{}, 40}, "policy": {policy{}, 4}, "refusal_key": {refusalKey{}, 48}, "refusal": {refusal{}, 88}} {
+	}{"policy_key": {Key{}, 40}, "settings": {settings{}, 4}, "refusal_key": {refusalKey{}, 48}, "refusal": {refusal{}, 88}} {
 		if got := binary.Size(c.value); got != c.want {
 			t.Errorf("%s has %d bytes, and %d in C", name, got, c.want)
 		}
@@ -30,16 +30,30 @@ func TestMapABI(t *testing.T) {
 func TestKeys(t *testing.T) {
 	v4, v6 := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("fd00::1")
 	got := keys([]config.Rule{
-		{UID: 7, Program: "a", Address: v4, Port: 80},
-		{UID: 7, Program: "a", Address: v4, Port: 81},
-		{UID: 7, Program: "a", Address: v6},
+		{UID: 7, Process: "a", Address: v4, Port: 80, Action: config.Allow},
+		{UID: 7, Process: "a", Address: v4, Port: 81, Action: config.Allow},
+		{UID: 7, Process: "a", Address: v6, Action: config.Allow},
+		{UID: config.AnyUser, Address: v4, Port: 80, Action: config.Deny},
+		{UID: config.AnyUser, Address: v6, Action: config.Deny},
 	}, map[string]identity.FileID{"a": {Ino: 5, Dev: 3}})
-	k := Key{Ino: 5, Dev: 3, UID: 7, Address: [16]byte{10: 0xff, 11: 0xff, 12: 192, 14: 2, 15: 1}}
-	at80, at81, any6 := k, k, k
-	at80.Port, at81.Port, any6.Address = 80, 81, v6.As16()
-	want := map[Key]uint8{k: somePorts, at80: granted, at81: granted, any6: granted}
+	want := map[Key]uint8{}
+	add := func(k Key, ip netip.Addr, port uint32, value uint8) {
+		k.Address, k.Port, k.Protocol = ip.As16(), port, 6
+		want[k] = value
+	}
+	a, anyone := Key{Ino: 5, Dev: 3, UID: 7}, Key{UID: 1<<32 - 1}
+	add(a, v4, 0, allowSome)
+	add(a, v4, 80, allow)
+	add(a, v4, 81, allow)
+	add(a, v6, 0, allow)
+	add(anyone, v4, 0, denySome)
+	add(anyone, v4, 80, deny)
+	add(anyone, v6, 0, deny)
 	if !maps.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
+	}
+	if v4.As16() != [16]byte{10: 0xff, 11: 0xff, 12: 192, 14: 2, 15: 1} {
+		t.Error("IPv4 has another form than in C")
 	}
 }
 
@@ -59,7 +73,7 @@ func TestObjectABI(t *testing.T) {
 		"refusals":       {48, 88, 4096, ebpf.LRUHash},
 		"refused":        {4, 8, 1, ebpf.Array},
 		"refusal_events": {0, 0, 65536, ebpf.RingBuf},
-		"allowed":        {40, 1, 2 * config.MaxGrants, ebpf.Hash},
+		"policies":       {40, 1, 2 * config.MaxPolicies, ebpf.Hash},
 		"uring_mode":     {4, 4, 1, ebpf.Array},
 		"uring_stats":    {4, 8, 3, ebpf.Array},
 		"uring_events":   {0, 0, 65536, ebpf.RingBuf},

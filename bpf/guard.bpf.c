@@ -25,32 +25,38 @@ struct address {
     __u8 bytes[16];
 };
 
-// A user, a program, an address and a port. Each user and program that may reach an
-// address has an entry with port 0, which says whether that means any port.
-struct grant {
-    __u64 ino;
+// What a policy is for: a program, a user, an address and a port.
+struct policy_key {
+    __u64 ino; // zero, with the device, for any program
     __u32 dev;
-    __u32 uid;
+    __u32 uid; // MG_ANY_USER for any
     struct address ip;
     __u32 port; // host byte order
-    __u32 zero;
+    __u32 protocol;
 };
 
-// The value of a grant.
-#define MG_GRANTED 1    // with port 0: at any port
-#define MG_SOME_PORTS 2 // only with port 0: the ports have entries of their own
+// No user has this number: the kernel uses it for "none".
+#define MG_ANY_USER ((__u32)-1)
 
-struct policy {
+// The value of a policy. Programs, users and addresses with a policy always have an
+// entry with port 0, which is for any port or says that the ports have their own.
+#define MG_ALLOW 1
+#define MG_DENY 2
+#define MG_ALLOW_SOME 3 // ports
+#define MG_DENY_SOME 4  // ports
+
+struct settings {
     __u32 observe; // not zero: report what would be refused, and let it through
 };
 
 // Why something is refused.
 enum reason {
-    NO_GRANT = 1,
+    NO_POLICY = 1,
     WRONG_PORT,
     NOT_TCP,
     USERS_DIFFER, // real and effective
     NOT_KNOWN,    // a read of the kernel's memory failed
+    DENIED,       // by a policy
 };
 
 // Refusals with the same key are one line in the log, with a count.
@@ -81,19 +87,19 @@ struct {
 
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
-    __uint(max_entries, 32768); // 16384 grants, and their entries with port 0
-    __type(key, struct grant);
+    __uint(max_entries, 32768); // 16384, and their entries with port 0
+    __type(key, struct policy_key);
     __type(value, __u8);
-} allowed SEC(".maps");
+} policies SEC(".maps");
 
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
     __uint(max_entries, 1);
     __type(key, __u32);
-    __type(value, struct policy);
+    __type(value, struct settings);
 } settings SEC(".maps");
 
-static __always_inline struct policy *get_policy(void)
+static __always_inline struct settings *get_settings(void)
 {
     __u32 zero = 0;
     return bpf_map_lookup_elem(&settings, &zero);
@@ -159,7 +165,7 @@ static __noinline int refuse(struct endpoint *e, __u32 reason)
 {
     struct refusal_key key = {};
     struct file *exe = NULL;
-    struct policy *p = get_policy();
+    struct settings *p = get_settings();
     int answer = p && p->observe ? 0 : -MG_EPERM;
 
     identify(&key, &exe);
@@ -196,25 +202,64 @@ static __noinline int refuse(struct endpoint *e, __u32 reason)
     return answer;
 }
 
-// Zero if the user and program that act now have a grant for this, or else the reason.
-static __always_inline int authorized(struct endpoint *e)
+// The action of the policy for exactly this program and user, or zero. MG_OTHER_PORT
+// stands for one that allows other ports.
+#define MG_OTHER_PORT 3
+static __always_inline int action(struct policy_key *key, __u32 port)
+{
+    key->port = 0;
+    __u8 *value = bpf_map_lookup_elem(&policies, key);
+    if (!value)
+        return 0;
+    if (*value == MG_ALLOW || *value == MG_DENY)
+        return *value;
+    int other = *value == MG_ALLOW_SOME ? MG_OTHER_PORT : 0;
+    if (!port)
+        return other; // it would find the same entry again
+    key->port = port;
+    value = bpf_map_lookup_elem(&policies, key);
+    return value ? *value : other;
+}
+
+// Zero if the user and program that act now may go on, or else the reason. All
+// policies that fit count, and one that denies is the end.
+static __noinline int authorized(struct endpoint *e)
 {
     struct refusal_key who = {};
     struct file *exe = NULL;
+    if (!e)
+        return NOT_KNOWN;
     int reason = identify(&who, &exe);
     if (reason)
         return reason;
-    if (who.uid != who.euid)
-        return USERS_DIFFER;
-    struct grant key = {.ino = who.ino, .dev = who.dev, .uid = who.uid, .ip = e->ip};
-    __u8 *ports = bpf_map_lookup_elem(&allowed, &key);
-    if (!ports)
-        return NO_GRANT;
-    if (*ports == MG_GRANTED)
+
+    struct policy_key key = {.ip = e->ip, .protocol = MG_IPPROTO_TCP};
+    __u32 users[3] = {MG_ANY_USER, who.uid, who.euid};
+    int one = who.uid == who.euid;
+    int allowed = 0, other_port = 0;
+    for (int i = 0; i < 6; i++) {
+        int user = i >> 1;
+        if (user == 2 && one)
+            break;
+        key.uid = users[user];
+        key.ino = i & 1 ? who.ino : 0;
+        key.dev = i & 1 ? who.dev : 0;
+        int found = action(&key, e->port);
+        if (found == MG_DENY)
+            return DENIED;
+        // with two users, neither may use what is allowed to one of them
+        if (user && !one)
+            continue;
+        if (found == MG_ALLOW)
+            allowed = 1;
+        else if (found == MG_OTHER_PORT)
+            other_port = 1;
+    }
+    if (allowed)
         return 0;
-    key.port = e->port;
-    // with port 0 it would find the same entry again
-    return key.port && bpf_map_lookup_elem(&allowed, &key) ? 0 : WRONG_PORT;
+    if (!one)
+        return USERS_DIFFER;
+    return other_port ? WRONG_PORT : NO_POLICY;
 }
 
 // Fixed userspace sockaddr ABI; avoid depending on optional BTF types.

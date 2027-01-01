@@ -6,7 +6,7 @@
 # shellcheck source=test/lab/openstack/lib.sh
 . "$(dirname "$0")/lib.sh"
 guest=$1
-clients=/opt/metadata-clients
+clients=/opt/identity-guard
 service=169.254.169.254:80
 run() { on "$guest" "$@" </dev/null; }
 say() { echo "$(date +%T) $guest: $*"; }

@@ -50,14 +50,15 @@ On 2027-01-01 all nine checks passed on the five systems, the fifth on AlmaLinux
 
 ## 4. The night
 
-Eight hours, from 22:00 to 06:00, on three guests: AlmaLinux 9 with the oldest kernel, Ubuntu 26.04 with the newest, and Debian 13. It is checked every hour.
+Eight hours on three guests: Rocky Linux 8 with the oldest kernel, Ubuntu 26.04 with the newest, and Debian 13. It is checked every hour.
 
-- **Load.** The allowed program and the refused ones ask all the time, over IPv4 and IPv6, with TCP and with UDP, while other connections are opened and closed beside them.
-- **Faults,** at random moments and from a seed that is in the log: the service is killed, stopped and started; the configuration is changed to another good one and to a broken one; the package is installed again; the guest is restarted softly and hard; the metadata service of the DevStack is stopped for a minute.
+- **Load.** The allowed program and the refused ones ask all the time, over IPv4 and IPv6, with TCP and with UDP, while other connections are opened and closed beside them. One more program tries all the time to write to an allowed one, and the program of a package asks with the sum that its package brings.
+- **Faults,** at random moments and from a seed that is in the log: the service is killed, stopped and started; the configuration is changed to another good one and to a broken one; the package is installed again; the package of the other program brings a new version, with scripts that know identity-guard and without; the guest is restarted softly and hard; the metadata service of the DevStack is stopped for a minute.
 
 It has passed if:
 
 - no program that has no policy ever got an answer or a connection;
+- nobody ever wrote to an allowed program;
 - the allowed program was never refused. That the metadata service does not answer is counted apart, as it is not a refusal;
 - the memory of the service and of its tables in the kernel does not grow from the second hour to the last;
 - the service is in force at the end, and the log has no error that the faults do not explain.

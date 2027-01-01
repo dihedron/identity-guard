@@ -4,10 +4,15 @@ package guard
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -20,7 +25,7 @@ func TestMapABI(t *testing.T) {
 	for name, c := range map[string]struct {
 		value any
 		want  int
-	}{"policy_key": {Key{}, 48}, "settings": {settings{}, 40}, "refusal_key": {refusalKey{}, 56}, "refusal": {refusal{}, 88}} {
+	}{"policy_key": {Key{}, 48}, "settings": {settings{}, 40}, "refusal_key": {refusalKey{}, 56}, "refusal": {refusal{}, 88}, "file_id": {identity.FileID{}, 16}} {
 		if got := binary.Size(c.value); got != c.want {
 			t.Errorf("%s has %d bytes, and %d in C", name, got, c.want)
 		}
@@ -59,6 +64,103 @@ func TestKeys(t *testing.T) {
 	}
 }
 
+func TestDigest(t *testing.T) {
+	text := []byte("mode: observe")
+	if Digest(text, nil) != sha256.Sum256(text) {
+		t.Error("without packages it is the sum of the text")
+	}
+	seen := map[[32]byte]bool{}
+	for _, packaged := range []map[string]string{nil, {"/a": "1"}, {"/a": "2"}, {"/b": "1"}, {"/a": "1", "/b": "1"}} {
+		seen[Digest(text, packaged)] = true
+	}
+	if len(seen) != 5 {
+		t.Errorf("%d that differ, want 5", len(seen))
+	}
+}
+
+// TestVerifyPackaged has a program whose package brings no sum.
+func TestVerifyPackaged(t *testing.T) {
+	c := config.Config{Processes: map[string]config.Process{"a": {Path: "/nowhere/program", SHA256: config.Packaged}}}
+	if _, err := Verify(c, nil); err == nil || !strings.Contains(err.Error(), `process "a": no file in /usr/lib/identity-guard/sums.d has the sum of /nowhere/program`) {
+		t.Errorf("a change: %v", err)
+	}
+	var dropped []error
+	v, err := Verify(c, func(err error) { dropped = append(dropped, err) })
+	if err != nil || len(dropped) != 1 || len(v.Sums()) != 0 {
+		t.Errorf("at boot: %v, dropped %v", err, dropped)
+	}
+	if c.Processes["a"].SHA256 != config.Packaged {
+		t.Error("the configuration of the caller was changed")
+	}
+}
+
+// TestRecheck has a program that changed between the two looks at it, at a change and at
+// boot, where the other one keeps its policy.
+func TestRecheck(t *testing.T) {
+	verified := func() (*Verified, string) {
+		dir := t.TempDir()
+		v := &Verified{programs: map[string]program{}, badProcesses: map[string]error{}, uids: map[string]uint32{"u": 7},
+			config: config.Config{
+				Destinations: map[string][]config.Place{"d": {{Proto: "tcp", Address: "192.0.2.1", Ports: config.Ports{List: []uint16{80}}}}},
+				Users:        map[string]config.User{"u": {}}, Processes: map[string]config.Process{},
+			}}
+		for i, name := range []string{"a", "b"} {
+			path := filepath.Join(dir, name)
+			if err := os.WriteFile(path, []byte(name), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f, err := os.Open(path) //nolint:gosec // its own
+			if err != nil {
+				t.Fatal(err)
+			}
+			v.programs[name] = program{identity.FileID{Ino: uint64(i + 1)}, f} //nolint:gosec // 1 and 2
+			v.config.Processes[name] = config.Process{Path: path, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(name)))}
+			v.config.Policies = append(v.config.Policies, config.Policy{Process: name, User: "u", Destination: "d", Action: config.Allow})
+		}
+		t.Cleanup(v.Close)
+		return v, filepath.Join(dir, "b")
+	}
+	var dropped []error
+	var released []identity.FileID
+	drop := func(err error) { dropped = append(dropped, err) }
+	release := func(id identity.FileID) error { released = append(released, id); return nil }
+
+	v, b := verified()
+	if err := v.recheck(nil, release); err != nil {
+		t.Fatalf("nothing changed: %v", err)
+	}
+	if _, keys := v.policies(); len(keys) != 4 { // two, each with its entry for port 0
+		t.Errorf("both programs: %v", keys)
+	}
+	if err := os.WriteFile(b, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.recheck(nil, release); err == nil || !strings.Contains(err.Error(), `process "b"`) || released != nil {
+		t.Errorf("a change: %v, released %v", err, released)
+	}
+	if err := v.recheck(drop, release); err != nil || len(dropped) != 1 || len(released) != 1 || released[0].Ino != 2 {
+		t.Errorf("at boot: %v, dropped %v, released %v", err, dropped, released)
+	}
+	addresses, keys := v.policies()
+	if len(addresses) != 1 || len(keys) != 2 {
+		t.Errorf("at boot: %v %v", addresses, keys)
+	}
+	for k := range keys {
+		if k.File.Ino != 1 {
+			t.Errorf("a policy for the program that changed: %+v", k)
+		}
+	}
+
+	v, b = verified()
+	if err := os.WriteFile(b, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	no := errors.New("no")
+	if err := v.recheck(drop, func(identity.FileID) error { return no }); !errors.Is(err, no) {
+		t.Errorf("it cannot be released: %v", err)
+	}
+}
+
 // TestObjectABI compares the compiled policy with what the loader expects. Whether
 // the kernel takes it, and attaches it, only the lab can tell.
 func TestObjectABI(t *testing.T) {
@@ -70,6 +172,7 @@ func TestObjectABI(t *testing.T) {
 		key, value, max uint32
 		typ             ebpf.MapType
 	}{
+		"programs":       {16, pathSize, 1, ebpf.Hash},
 		"settings":       {4, 40, 1, ebpf.Array},
 		"protected":      {16, 1, config.MaxAddresses, ebpf.Hash},
 		"refusals":       {56, 88, 4096, ebpf.LRUHash},
@@ -85,10 +188,12 @@ func TestObjectABI(t *testing.T) {
 			t.Fatalf("unexpected map %s: %+v", name, m)
 		}
 	}
-	if len(spec.Programs) != 7 || len(spec.Maps) != 9 {
-		t.Fatalf("expected seven LSM programs and nine maps; got %d programs, %d maps", len(spec.Programs), len(spec.Maps))
+	if len(spec.Programs) != 9 || len(spec.Maps) != 10 {
+		t.Fatalf("expected nine LSM programs and ten maps; got %d programs, %d maps", len(spec.Programs), len(spec.Maps))
 	}
 	for name, attach := range map[string]ebpf.AttachType{
+		"mg_file_open":       ebpf.AttachLSMMac,
+		"mg_path_truncate":   ebpf.AttachLSMMac,
 		"mg_connect":         ebpf.AttachLSMMac,
 		"mg_sendmsg":         ebpf.AttachLSMMac,
 		"mg_recvmsg":         ebpf.AttachLSMMac,
@@ -109,9 +214,9 @@ func TestObjectABI(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", mode, err)
 		}
-		wantPrograms, wantMaps := 7, 9
+		wantPrograms, wantMaps := 9, 10
 		if mode == config.UringCompatible {
-			wantPrograms, wantMaps = 5, 6
+			wantPrograms, wantMaps = 7, 7
 			for _, name := range uringPrograms {
 				if cloned.Programs[name] != nil {
 					t.Fatal("compatible retained optional program")
@@ -142,7 +247,7 @@ func TestUringSelectionFailsClosed(t *testing.T) {
 		spec.Programs[name] = &ebpf.ProgramSpec{Type: ebpf.LSM, AttachType: ebpf.AttachLSMMac}
 	}
 	if _, err := selectPrograms(spec.Copy(), config.UringCompatible); err != nil {
-		t.Fatalf("compatible should also work with the old five-hook object: %v", err)
+		t.Fatalf("compatible should also work without the hooks of io_uring: %v", err)
 	}
 	for _, mode := range []config.UringMode{config.UringAudit, config.UringStrict, "unknown"} {
 		if _, err := selectPrograms(spec.Copy(), mode); err == nil {

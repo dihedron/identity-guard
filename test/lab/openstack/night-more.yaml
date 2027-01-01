@@ -16,7 +16,9 @@ users:
 processes:
   openstack-plugin: {src: bin/openstack-agent-plugin}
   probe: {src: bin/client}
+  packaged: {path: /usr/bin/ig-probe, sha256: packaged}
 policies:
   - {process: openstack-plugin, user: spire, destination: metadata, action: allow}
   - {process: probe, user: spire, destination: metadata, action: allow}
   - {process: probe, user: spire, destination: echo, action: allow}
+  - {process: packaged, user: spire, destination: echo, action: allow}

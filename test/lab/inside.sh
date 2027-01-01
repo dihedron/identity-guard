@@ -23,13 +23,12 @@ tools
 # shellcheck source=/dev/null
 . /etc/os-release
 echo "$PRETTY_NAME, kernel $(uname -rm), LSMs $(cat /sys/kernel/security/lsm)"
-programs_disk
 
 # the suites also say which of the code they reach; the package is built as for a release
 export GOCOVERDIR=/root/coverage
 mkdir -p "$GOCOVERDIR"
 bash test/lab/addresses.sh
-for suite in ${SUITES:-policies names io-uring visibility persistence package}; do
+for suite in ${SUITES:-policies names io-uring visibility persistence writes package updates}; do
 	timeout "${SUITE_TIMEOUT:-300}" bash "test/lab/$suite.sh" >"/root/$suite.log" 2>&1 || { tail -n 30 "/root/$suite.log"; echo "$suite: failed"; exit 1; }
 	tail -n 1 "/root/$suite.log"
 done

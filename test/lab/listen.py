@@ -16,7 +16,7 @@ class Echo(socketserver.BaseRequestHandler):
     def handle(self):
         try:
             self.request.sendall(b"g")
-            while data := self.request.recv(4096):
+            for data in iter(lambda: self.request.recv(4096), b""):
                 self.request.sendall(data)
         except OSError:
             pass

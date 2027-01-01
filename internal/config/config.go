@@ -67,10 +67,25 @@ type User struct {
 	UID  *uint32 `yaml:"uid"`
 }
 
+// Packaged stands for a sum that the package of the program brings.
+const Packaged = "packaged"
+
+// Packaged are the paths of the programs whose sums come with their packages.
+func (c Config) Packaged() []string {
+	var paths []string
+	for _, p := range c.Processes {
+		if p.SHA256 == Packaged {
+			paths = append(paths, p.Path)
+		}
+	}
+	slices.Sort(paths)
+	return paths
+}
+
 // Process is a program, and the sum that its file must have.
 type Process struct {
 	Path    string `yaml:"path"`
-	SHA256  string `yaml:"sha256"`
+	SHA256  string `yaml:"sha256"`  // or Packaged
 	Dynamic bool   `yaml:"dynamic"` // it loads shared libraries, and that is accepted
 }
 
@@ -220,8 +235,8 @@ func (c Config) validateProcesses() error {
 			return fmt.Errorf("processes %q and %q have the same path", other, name)
 		}
 		paths[p.Path] = name
-		if b, err := hex.DecodeString(p.SHA256); err != nil || len(b) != 32 {
-			return fmt.Errorf("process %q: sha256 must be exactly 64 hex characters", name)
+		if b, err := hex.DecodeString(p.SHA256); p.SHA256 != Packaged && (err != nil || len(b) != 32) {
+			return fmt.Errorf("process %q: sha256 must be exactly 64 hex characters, or the word %s", name, Packaged)
 		}
 	}
 	return nil

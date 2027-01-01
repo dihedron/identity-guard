@@ -4,7 +4,6 @@
 package policy
 
 import (
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +14,7 @@ import (
 	command "github.com/dihedron/identity-guard/internal/command/config"
 	"github.com/dihedron/identity-guard/internal/config"
 	"github.com/dihedron/identity-guard/internal/guard"
+	"github.com/dihedron/identity-guard/internal/sums"
 )
 
 // Policy is the object of its commands.
@@ -40,17 +40,19 @@ func (cmd *Show) Execute(args []string) error {
 	if len(sets) == 0 {
 		return errors.New("no policies are in force")
 	}
-	_, text, _ := cmd.Read() // also without a file there is something to show
+	c, text, _ := cmd.Read() // also without a file there is something to show
+	packaged, _ := sums.Of(c.Packaged())
 	for _, state := range sets {
-		if err := show(os.Stdout, state, text); err != nil {
+		if err := show(os.Stdout, state, text, packaged); err != nil {
 			return fmt.Errorf("write the policies: %w", err)
 		}
 	}
 	return nil
 }
 
-// show writes one set. Text is the configuration as the file has it now, or nil.
-func show(w io.Writer, state guard.State, text []byte) error {
+// show writes one set. Text is the configuration as the file has it now, or nil, and
+// packaged are the sums that packages bring now.
+func show(w io.Writer, state guard.State, text []byte, packaged map[string]string) error {
 	mode := config.Enforce
 	if state.Observe {
 		mode = config.Observe
@@ -59,8 +61,8 @@ func show(w io.Writer, state guard.State, text []byte) error {
 	if !state.Complete {
 		note += "\nThis is what is left of a change that did not end. It refuses, and allows nothing by itself. Restart the service."
 	}
-	if text != nil && sha256.Sum256(text) != state.Sum {
-		note += "\nThe configuration has changed since. Restart the service to put it into force."
+	if text != nil && guard.Digest(text, packaged) != state.Sum {
+		note += "\nThe configuration has changed since, or the sum that a package brings. Restart the service to put it into force."
 	}
 	if _, err := fmt.Fprintf(w, "In force since %s. Mode: %s, io_uring: %s, refusals: %d.%s\n\n",
 		state.Since.Format(time.RFC3339), mode, state.IOUring, state.Refused, note); err != nil {

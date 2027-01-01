@@ -1,6 +1,6 @@
 # Stage 4: more systems, and an easier setup
 
-- **Status:** Built, approved 2027-01-01. The module of section 5 is in the library, sidera-module-library
+- **Status:** Built, approved 2027-01-01. The module of section 5 is in the library, sidera-module-library. [write-protection.md](write-protection.md) took the place of fs-verity: the disk of section 2, decision 4, `process seal` and step 3 of the module are gone
 - **Related specs:** [roadmap.md](roadmap.md), [policies.md](policies.md), [persistence.md](persistence.md)
 
 ## 1. Goal

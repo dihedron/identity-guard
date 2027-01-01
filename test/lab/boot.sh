@@ -12,12 +12,16 @@ export PATH="$PATH:/usr/sbin"
 # shellcheck source=test/lab/system.sh
 . /root/source/test/lab/system.sh
 conf=/etc/identity-guard/config.yaml
-clients=/opt/metadata-clients
+clients=/opt/identity-guard
 
 # expect AGENT OTHER: the two at this start
 expect() {
 	local got
-	systemctl is-system-running --wait >/dev/null || true
+	# --wait would do it, but systemd 239 of Enterprise Linux 8 does not have it
+	for _ in $(seq 120); do
+		case "$(systemctl is-system-running)" in running | degraded) break ;; esac
+		sleep 1
+	done
 	got="$(cat /root/probe.log)"
 	[[ "$got" == "agent $1 other $2" ]] || {
 		echo "got \"$got\", want \"agent $1 other $2\""
@@ -33,11 +37,11 @@ case "$step" in
 	install_package
 	install -d -m 0755 "$clients"
 	for name in agent other; do install -m 0755 /root/agent "$clients/$name.new"; mv "$clients/$name.new" "$clients/$name"; done
-	identity-guard process seal "$clients/agent"
+	sha256sum "$clients/agent" >/usr/lib/identity-guard/sums.d/agent # as if it came with a package
 	cat >"$conf" <<-YAML
 		destinations: {metadata: [{proto: tcp, address: 192.0.2.254, ports: [80]}]}
 		users: {root: {name: root}}
-		processes: {agent: {path: $clients/agent, sha256: $(sha256sum "$clients/agent" | cut -d' ' -f1)}}
+		processes: {agent: {path: $clients/agent, sha256: packaged}}
 		policies: [{process: agent, user: root, destination: metadata, action: allow}]
 	YAML
 	chmod 0600 "$conf"
@@ -45,7 +49,7 @@ case "$step" in
 		#!/bin/bash
 		for name in agent other; do
 			code=0
-			/opt/metadata-clients/$name -address 192.0.2.254:80 || code=$?
+			/opt/identity-guard/$name -address 192.0.2.254:80 || code=$?
 			printf '%s %s ' "$name" "$code"
 		done | sed 's/ $//' >/root/probe.log
 	SH
@@ -68,6 +72,8 @@ case "$step" in
 	expect 4 3
 	systemctl is-active identity-guard
 	identity-guard policy show
+	if cat /root/agent >"$clients/agent"; then echo "the program was written"; exit 1; fi
+	cmp /root/agent "$clients/agent"
 	# nobody asked for the network before
 	ready="$(systemctl show identity-guard -p ActiveEnterTimestampMonotonic --value)"
 	for unit in systemd-networkd NetworkManager cloud-init-local; do
@@ -75,10 +81,11 @@ case "$step" in
 		[[ "$began" == 0 || "$began" -gt "$ready" ]] || { echo "$unit began before identity-guard was ready"; exit 1; }
 	done
 	cp "$conf" /root/good.yaml
-	sed -i -E 's/sha256: [0-9a-f]{64}/sha256: '"$(printf '%064d' 0)"'/' "$conf"
+	sed -i 's/sha256: packaged/sha256: '"$(printf '%064d' 0)"'/' "$conf"
 	;;
 2) # the sum was wrong
 	expect 3 3
+	cat /root/agent >"$clients/agent" # it can be repaired
 	echo "destinations: [" >"$conf"
 	;;
 3) # the file could not be read

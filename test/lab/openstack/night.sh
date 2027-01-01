@@ -44,6 +44,7 @@ fault() {
 		on "$1" sh -ec 'install -m 0600 /root/good.yaml /etc/identity-guard/config.yaml; sync; systemctl restart identity-guard'
 		;;
 	package) on "$1" sh -ec 'if command -v dpkg; then dpkg -i "$(ls /var/cache/identity-guard/*.deb)"; else rpm -U --force "$(ls /var/cache/identity-guard/*.rpm)"; fi >/dev/null 2>&1; sync' ;;
+	update | sums) on "$1" /usr/local/bin/night-update "$2" ;;
 	soft | hard)
 		before=$(on "$1" cat /proc/sys/kernel/random/boot_id)
 		cloud 'openstack server reboot "--$2" --wait "identity-guard-$1" >/dev/null' "$1" "$2"
@@ -57,7 +58,7 @@ fault() {
 # faults GUEST: one after the other. A restart of a guest and a stop of the metadata
 # service exclude each other, or cloud-init takes the guest for another machine.
 faults() {
-	local guest=$1 kind kinds=(kill stop more good broken package soft hard)
+	local guest=$1 kind kinds=(kill stop more good broken package update sums soft hard)
 	while pause $((30 / pace)) $((180 / pace)) && going; do
 		kind=${kinds[RANDOM % ${#kinds[@]}]}
 		exec 9<"$log/lock"

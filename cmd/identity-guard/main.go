@@ -1,7 +1,7 @@
 //go:build linux
 
 // Command identity-guard lets only chosen users, running verified programs, reach
-// the metadata service of a cloud machine.
+// chosen addresses, such as the metadata service of a cloud machine.
 package main
 
 import (

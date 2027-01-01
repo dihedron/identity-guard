@@ -65,8 +65,9 @@ def judge(folder, guest, faults, begin):
     print(f"{guest}: {len(mine)} faults: " + ", ".join(f"{n} {k}" for k, n in sorted(collections.Counter(f[0] for f in mine).items())))
     logs = sorted((folder / guest).glob("night-*.log"))
     asking = [p for p in logs if p.stem not in ("night-listen", "night-memory")]
-    if len(asking) != 6:
-        bad.append(f"{len(asking)} logs of programs that ask, not 6")
+    if len(asking) != 8:
+        bad.append(f"{len(asking)} logs of programs that ask, not 8")
+    updates = [f for f in mine if f[0] in ("update", "sums")]  # they restart one program
     for path in asking:
         minutes, wrong = read_lines(path, begin)
         bad += [f"{path.stem}: {line}" for line in wrong[:5]]
@@ -75,7 +76,7 @@ def judge(folder, guest, faults, begin):
         total = [sum(m[i] for lines in minutes.values() for m in lines) for i in (1, 2, 3)]
         print(f"  {path.stem:22} connected {total[0]:9} refused {total[1]:9} no answer {total[2]:7}  wrong {len(wrong)}")
         for target, lines in minutes.items():
-            bad += [f"{path.stem} {target}: silent from {a} to {b}" for a, b in silences(lines, restarts)]
+            bad += [f"{path.stem} {target}: silent from {a} to {b}" for a, b in silences(lines, restarts + updates * (path.stem == "night-packaged"))]
             if "denied" not in path.stem and sum(m[1] for m in lines) < sum(m[3] for m in lines):
                 bad.append(f"{path.stem} {target}: mostly without an answer")
     memory = [tuple(map(int, line.split())) for line in (folder / guest / "night-memory.log").read_text(errors="replace").replace("\0", "").splitlines() if len(line.split()) == 5]

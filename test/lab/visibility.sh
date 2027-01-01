@@ -13,7 +13,6 @@ trap cleanup EXIT
 install -m 0755 build/identity-guard "$dir/guard"
 install -m 0755 build/client "$dir/a"
 install -m 0755 "$dir/a" "$dir/unlisted"
-build/identity-guard process seal "$dir/a"
 sum="$(sha256sum "$dir/a" | cut -d' ' -f1)"
 for mode in enforce observe; do
 	cat >"$dir/$mode.yaml" <<-YAML

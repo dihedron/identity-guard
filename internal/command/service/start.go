@@ -5,7 +5,7 @@ package service
 
 import (
 	"context"
-	"crypto/sha256"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"syscall"
+	"time"
 
 	command "github.com/dihedron/identity-guard/internal/command/config"
 	"github.com/dihedron/identity-guard/internal/config"
@@ -47,7 +48,9 @@ func (cmd *Start) Execute(args []string) error {
 	if err != nil {
 		return fmt.Errorf("look for policies that are in force: %w", err)
 	}
-	c, text, v, err := choose(cmd.File, command.File{Path: lastGood}, before)
+	// what is wrong loses its policies at boot, and is the end of a change
+	leaveOut := func(err error) { slog.Error("its policies are left out", "error", err) }
+	c, text, v, err := choose(cmd.File, command.File{Path: lastGood}, before, leaveOut)
 	if err != nil {
 		return err
 	}
@@ -55,32 +58,65 @@ func (cmd *Start) Execute(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	g, err := sets.Install(v, sha256.Sum256(text), slog.Default())
+	var drop func(error)
+	if !before {
+		drop = leaveOut
+	}
+	g, err := sets.Install(v, text, drop, slog.Default())
 	if err != nil {
 		if before {
 			err = fmt.Errorf("%w (the policies of before stay in force)", err)
 		}
 		return err
 	}
-	defer func() {
-		if err := g.Close(); err != nil {
-			slog.Error("the reports did not end well", "error", err)
-		}
-		slog.Warn("stopped: the policies stay in force, and refusals are no longer reported; to open the addresses, run: identity-guard policy remove")
-	}()
+	defer slog.Warn("stopped: the policies stay in force, and refusals are no longer reported; to open the addresses, run: identity-guard policy remove")
 	announce(c)
 	if err := notify("READY=1"); err != nil {
-		return err
+		return errors.Join(err, g.Close())
 	}
-	g.Wait(ctx)
+	have := v.Sums()
+	for g != nil {
+		g = serve(ctx, g, func(ctx context.Context) (next *guard.Guard) {
+			u := updates{have: have, paths: c.Packaged(), every: time.Second, patience: time.Minute, log: slog.Default()}
+			u.follow(ctx, sumsOf, func() error {
+				v, err := command.Verify(c)
+				if err != nil {
+					return err
+				}
+				defer v.Close()
+				if next, err = sets.Install(v, text, nil, slog.Default()); err == nil {
+					have = v.Sums()
+				}
+				return err
+			})
+			return next
+		})
+	}
 	return nil
+}
+
+// serve reports the refusals of g until ctx ends, or until update, which runs meanwhile,
+// returns other policies that are in force. Those are the result, or nil at the end.
+func serve(ctx context.Context, g *guard.Guard, update func(context.Context) *guard.Guard) *guard.Guard {
+	watching, stop := context.WithCancel(ctx)
+	defer stop()
+	next := make(chan *guard.Guard, 1)
+	go func() {
+		next <- update(watching)
+		stop()
+	}()
+	g.Wait(watching)
+	if err := g.Close(); err != nil {
+		slog.Error("the reports did not end well", "error", err)
+	}
+	return <-next
 }
 
 // choose reads and verifies the configuration. If policies are in force already, all
 // of it has to be right, as they can stay. If not, as at boot, an address must not
 // be open because of a mistake: then last is read if file is wrong, and users and
-// programs that are wrong only lose their policies.
-func choose(file, last command.File, inForce bool) (config.Config, []byte, *guard.Verified, error) {
+// programs that are wrong only lose their policies, and leaveOut gets the errors.
+func choose(file, last command.File, inForce bool, leaveOut func(error)) (config.Config, []byte, *guard.Verified, error) {
 	c, text, err := file.Read()
 	if err == nil {
 		v, problem := command.Verify(c)
@@ -105,9 +141,7 @@ func choose(file, last command.File, inForce bool) (config.Config, []byte, *guar
 	if err != nil {
 		slog.Error("the configuration is not right for this machine: what can be in force will be", "error", err)
 	}
-	v, err := guard.Verify(c, func(err error) {
-		slog.Error("its policies are left out", "error", err)
-	})
+	v, err := guard.Verify(c, leaveOut)
 	return c, text, v, err
 }
 

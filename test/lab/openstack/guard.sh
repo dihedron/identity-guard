@@ -11,9 +11,10 @@ exec </dev/null
 guest=$1 config=$2 mode=$3
 library=${LIBRARY:-$repo/../sidera-module-library}
 project=$state/project-$guest
-mkdir -p "$project/bin" "$project/dist"
+mkdir -p "$project/bin"
 chmod 700 "$project"
-rm -rf "${project:?}/identity-guard" "${project:?}/platform"
+rm -rf "${project:?}/identity-guard" "${project:?}/platform" "${project:?}/dist"
+mkdir "$project/dist"
 cp -R "$library/identity-guard" "$library/platform" "$project/"
 cp "$repo"/dist/identity-guard_*_linux_amd64.{deb,rpm} "$project/dist/"
 dpkg-deb --fsys-tarfile "$state/packages/openstack-agent-plugin_${release}_linux_amd64.deb" | tar -xO ./usr/bin/openstack-agent-plugin >"$project/bin/openstack-agent-plugin"

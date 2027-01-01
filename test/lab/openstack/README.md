@@ -21,7 +21,7 @@ git ignores the folder. It gets the keys and passwords of the lab too.
 | --- | --- |
 | `packages/` | `openstack-spire-issuer`, `openstack-server-plugin` and `openstack-agent-plugin` of openstack-spiffe, as `.deb` and `.rpm`, and the archive `spire-VERSION-linux-amd64-musl.tar.gz` of SPIRE. Check the signatures and the checksums of both |
 | `spire.version` | the version of SPIRE, without `v` |
-| `images/` | the cloud images of the distributions, in the format qcow2: `debian-13.qcow2`, `ubuntu-26.04.img`, `alma-9.qcow2`, `rocky-10.qcow2`. Ubuntu 24.04 is an image that the DevStack has |
+| `images/` | the cloud images of the distributions, in the format qcow2: `debian-13.qcow2`, `ubuntu-26.04.img`, `alma-9.qcow2`, `rocky-8.qcow2`, `rocky-10.qcow2`. Ubuntu 24.04 is an image that the DevStack has |
 
 `make snapshot` makes the packages of identity-guard in `dist/`, and `test/lab/lab.sh` the
 program `build/client`.

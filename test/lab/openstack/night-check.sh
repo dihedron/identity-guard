@@ -13,7 +13,7 @@ fetch() {
 	mkdir -p "$log/$1"
 	if [[ -n "$end" ]]; then
 		on "$1" sh -ec 'systemctl -q is-active identity-guard
-			for unit in /etc/systemd/system/night-*.service; do systemctl disable --quiet --now "$(basename "$unit")"; done
+			for unit in ig-probe.service /etc/systemd/system/night-*.service; do systemctl disable --quiet --now "$(basename "$unit")"; done
 			/usr/local/bin/night-cost with-after
 			if command -v dpkg >/dev/null; then apt-get remove -y -qq identity-guard; else rpm -e identity-guard; fi >/dev/null 2>&1
 			/usr/local/bin/night-cost without-after'

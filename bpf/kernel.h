@@ -46,14 +46,6 @@ struct qstr {
     const unsigned char *name;
 };
 
-struct dentry {
-    struct qstr d_name;
-};
-
-struct path {
-    struct dentry *dentry;
-};
-
 struct super_block {
     __u32 s_dev;
     unsigned long s_magic;
@@ -66,10 +58,21 @@ struct inode {
     __u32 i_generation;
 };
 
+struct dentry {
+    struct qstr d_name;
+    struct inode *d_inode;
+};
+
+struct path {
+    struct dentry *dentry;
+};
+
 struct file {
     struct inode *f_inode;
     struct path f_path;
     void *private_data;
+    unsigned int f_flags;
+    __u32 f_mode;
 };
 
 struct mm_struct {
@@ -98,7 +101,7 @@ struct sock_common {
 
 struct sock {
     struct sock_common __sk_common;
-    __u16 sk_protocol; // no bit field any more since Linux 5.6
+    __u16 sk_protocol; // a bit field before Linux 5.6, as in Enterprise Linux 8
 };
 
 struct socket {

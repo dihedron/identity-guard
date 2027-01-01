@@ -14,11 +14,21 @@ configuration() {
 	run cp /etc/identity-guard/config.yaml "/root/$2"
 }
 
-run sh -c 'cd /etc/systemd/system && for unit in night-*.service; do systemctl disable --now "$unit" 2>/dev/null; done; if command -v dpkg >/dev/null; then apt-get remove -y -qq identity-guard; else rpm -e identity-guard; fi >/dev/null 2>&1; rm -rf /var/log/night; install -d -m 0755 /var/log/night /var/log/journal' || true
+run sh -c 'cd /etc/systemd/system && for unit in night-*.service ig-probe.service; do systemctl disable --now "$unit" 2>/dev/null; done; if command -v dpkg >/dev/null; then apt-get remove -y -qq identity-guard; else rpm -e identity-guard; fi >/dev/null 2>&1; rm -rf /var/log/night /var/cache/identity-guard; install -d -m 0755 /var/log/night /var/log/journal' || true
 on "$guest" sh -c 'cat >/usr/local/bin/unlisted; chmod 755 /usr/local/bin/unlisted' <"$repo/build/client"
 on "$guest" sh -c 'cat >/usr/local/bin/listen.py' <"$here/../listen.py"
 on "$guest" sh -c 'cat >/usr/local/bin/night-cost; chmod 755 /usr/local/bin/night-cost' <"$here/night-cost.sh"
 on "$guest" sh -c 'cat >/usr/local/bin/night-memory; chmod 755 /usr/local/bin/night-memory' <"$here/night-memory.sh"
+on "$guest" sh -c 'cat >/usr/local/bin/write.py' <"$here/../write.py"
+on "$guest" sh -c 'cat >/usr/local/bin/night-update; chmod 755 /usr/local/bin/night-update' <"$here/night-update.sh"
+# the packages of a program that the night updates: 1 and 2 know identity-guard, 3 and 4 do not
+on "$guest" sh -c 'cat >/root/probe-package.sh' <"$here/../probe-package.sh"
+run bash -ec 'work=/root/probe client=/usr/local/bin/unlisted package=x.deb
+	command -v dpkg >/dev/null || { package=x.rpm; command -v rpmbuild >/dev/null || dnf install -y -q rpm-build; } >/dev/null
+	rm -rf /root/probe; mkdir /root/probe
+	. /root/probe-package.sh
+	build 1 right knows; build 2 right knows; build 3 right none; build 4 right none
+	bring 3; systemctl daemon-reload'
 run /usr/local/bin/night-cost without-before
 configuration night-more more.yaml
 configuration night good.yaml
@@ -34,9 +44,10 @@ ip -6 route replace local fd00:6967:79::2 dev lo table local src fd00:6967:79::1
 # the route of the kernel would be asked first
 ip -6 route del local fd00:6967:79::2 dev lo table local metric 0 || true
 SH
-# unit NAME COMMAND [USER]: one that begins as soon as the policies have to be in force
+# unit NAME COMMAND [USER [BEFORE [FILE]]]: one that begins as soon as the policies have to
+# be in force. The shell opens the log: systemd of Enterprise Linux 8 cannot append.
 unit() {
-	on "$guest" sh -c 'cat >"/etc/systemd/system/$1.service"' - "$1" <<UNIT
+	on "$guest" sh -ec 'mkdir -p "$(dirname "$2")"; cat >"$2"; : >"/var/log/night/$1.log"; chmod 0666 "/var/log/night/$1.log"' - "$1" "${5:-/etc/systemd/system/$1.service}" <<UNIT
 [Unit]
 DefaultDependencies=no
 After=network-pre.target local-fs.target systemd-journald.socket
@@ -44,8 +55,8 @@ StartLimitIntervalSec=0
 [Service]
 User=${3:-root}
 ${4:+ExecStartPre=$4
-}ExecStart=$2
-StandardOutput=append:/var/log/night/$1.log
+}ExecStart=
+ExecStart=/bin/sh -c 'exec $2 >>/var/log/night/$1.log'
 Restart=always
 RestartSec=1s
 [Install]
@@ -53,7 +64,7 @@ WantedBy=multi-user.target
 UNIT
 }
 python=$(run sh -c 'command -v python3 || echo /usr/libexec/platform-python')
-metadata="tcp,169.254.169.254:80" probe=/opt/metadata-clients/probe unlisted=/usr/local/bin/unlisted
+metadata="tcp,169.254.169.254:80" probe=/opt/identity-guard/probe unlisted=/usr/local/bin/unlisted
 echoes="tcp,127.0.0.2:18080 udp,127.0.0.2:18080 tcp,[fd00:6967:79::2]:18080 udp,[fd00:6967:79::2]:18080"
 # the scope is the loopback link, which is there before any other
 closed="$metadata tcp,[fe80::a9fe:a9fe%%lo]:80 udp,169.254.169.254:53 datagram,169.254.169.254:80 $echoes datagram,127.0.0.2:18080 datagram,[fd00:6967:79::2]:18080"
@@ -65,5 +76,8 @@ unit night-denied-root "$unlisted -watch denied $closed"
 unit night-denied-nobody "$unlisted -watch denied $closed" nobody
 unit night-denied-spire "$unlisted -watch denied $closed" spire
 unit night-denied-probe "$probe -watch denied $closed"
+unit night-denied-write "$python -u /usr/local/bin/write.py /opt/identity-guard/openstack-plugin watch"
+unit night-packaged "/usr/bin/ig-probe -watch allowed $echoes" spire "" /etc/systemd/system/ig-probe.service.d/night.conf
 run sh -ec 'systemctl daemon-reload; systemctl restart systemd-journald
-	for unit in /etc/systemd/system/night-*.service; do systemctl enable --quiet --now "$(basename "$unit")"; done; sync'
+	for unit in /etc/systemd/system/night-*.service; do systemctl enable --quiet --now "$(basename "$unit")"; done
+	systemctl --quiet add-wants multi-user.target ig-probe.service; systemctl restart ig-probe; sync'

@@ -72,7 +72,7 @@ Begin with `mode: observe` in the configuration. Nothing is refused then, and th
 level=WARN msg="would be refused" user=root uid=0 program=/usr/bin/curl pid=4211 target=169.254.169.254:80 reason="no policy" count=1
 ```
 
-`cloud-init` and the agent of your cloud may have a reason to ask, and then need a policy. When the log has nothing left that should get through, take `mode: observe` out and restart the service.
+The agent of your cloud may have a reason to ask, and then needs a policy. `cloud-init` needs none: see the manual for images of machines. When the log has nothing left that should get through, take `mode: observe` out and restart the service.
 
 | Command | What it does |
 | --- | --- |

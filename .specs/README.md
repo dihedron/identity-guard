@@ -10,3 +10,4 @@
 | [policies.md](policies.md) | Built: stage 2b, the configuration in four lists |
 | [persistence.md](persistence.md) | Built: stage 3, the policy stays in force without the service |
 | [systems.md](systems.md) | Built: stage 4, more systems and an easier setup |
+| [acceptance.md](acceptance.md) | Draft: stage 5, the test in a real OpenStack and the release |

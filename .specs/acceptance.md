@@ -1,0 +1,84 @@
+# Stage 5: the test in a real OpenStack, and release 0.1.0
+
+- **Status:** Draft, 2027-01-01. Waits for approval
+- **Related specs:** [roadmap.md](roadmap.md), [persistence.md](persistence.md), [systems.md](systems.md)
+
+## 1. Goal
+
+The lab so far has an address where nobody listens, and a client of our own. Before 0.1.0 is released, identity-guard does its work against a real metadata service, with the program that it was made for: the agent plugin of SPIRE. It holds for a night under load and faults.
+
+## 2. The lab
+
+| Part | Where |
+| --- | --- |
+| OpenStack | The DevStack that is the reference for `sidera-openstack-plugin`: release 2026.2, with OVN, a private network with IPv4 and IPv6, 8 processors and 16 GiB |
+| SPIRE Server and `openstack-spire-issuer` | One more virtual machine of LXD, beside the DevStack |
+| Guests | Virtual machines of the DevStack: Debian 13, Ubuntu 24.04 and 26.04, AlmaLinux 9, Rocky Linux 10, each from the cloud image of its distribution |
+| In each guest | SPIRE Agent with its own user `spire` and the released `openstack-agent-plugin` 0.1.1, and identity-guard from its package, set up by the module `identity-guard` of sidera's library |
+
+The DevStack has room for about three guests of 1.5 GiB at a time, so the five run in two groups.
+
+Nova has to be told where the issuer is. That changes the configuration of the DevStack (the `vendordata` settings of Nova, and a user for them in Keystone). A snapshot is taken first. At the end the settings and the user are removed, and the snapshot is deleted only after the DevStack was seen to work as before. The machine itself is never deleted.
+
+The scripts are in `test/lab/openstack/`, and create and delete only what carries their own name.
+
+## 3. What has to hold
+
+On each of the five systems, unless the line says otherwise:
+
+| | Check |
+| --- | --- |
+| 1 | In `observe`, the log names the programs that ask, the plugin among them, and nothing is refused |
+| 2 | In `enforce`, SPIRE Agent gets its identity through the plugin: at its first start, and again after its data is removed |
+| 3 | `root`, `spire` with another program, and another user with the plugin are refused, each with a line in the log |
+| 4 | The same over IPv6, at `fe80::a9fe:a9fe`. If this OpenStack does not answer there, the refusals are still checked, and the manual says what was not tried |
+| 5 | A new machine from an image with identity-guard in it: with a configuration drive, where the address is closed from the beginning, and without one, with `identity-guard-first-boot`. Both times `cloud-init` ends without an error and the SSH key is there. On Ubuntu 26.04 and AlmaLinux 9 |
+| 6 | After a soft and a hard restart `cloud-init` ends without an error, has no policy, and is not in the log as refused |
+| 7 | An upgrade of the package leaves the policy in force. After the removal everybody gets through, and nothing is left |
+| 8 | Other traffic works: names, time, the repositories of the distribution, SSH |
+
+## 4. The night
+
+Eight hours, from 22:00 to 06:00, on three guests: AlmaLinux 9 with the oldest kernel, Ubuntu 26.04 with the newest, and Debian 13. It is checked every hour.
+
+- **Load.** The allowed program and the refused ones ask all the time, over IPv4 and IPv6, while other connections are opened and closed beside them.
+- **Faults,** at random moments and from a seed that is in the log: the service is killed, stopped and started; the configuration is changed to another good one and to a broken one; the package is installed again; the guest is restarted softly and hard; the metadata service of the DevStack is stopped for a minute.
+
+It has passed if:
+
+- no program that has no policy ever got an answer or a connection;
+- the allowed program was never refused. That the metadata service does not answer is counted apart, as it is not a refusal;
+- the memory of the service and of its tables in the kernel does not grow from the second hour to the last;
+- the service is in force at the end, and the log has no error that the faults do not explain.
+
+The cost for other traffic is measured before and after, not during the load: the time to open a connection, with and without the policy.
+
+A failure of the product stops the night. It is fixed and the night is repeated in full. A failure of the lab is repaired, and the time lost is added.
+
+## 5. Threat model
+
+| What can go wrong | What is done |
+| --- | --- |
+| The test passes because nothing asked | Each check first shows that the same request gets through without the policy. The night counts requests, and fails if a guest made none in a minute when it was up |
+| The night hides a short gap behind a restart | The refused programs ask from a unit that starts before the network, as in `test/lab/boot.sh`, and write down every answer |
+| The lab damages the DevStack | The snapshot, and names of our own for all that is created |
+| Passwords of the lab get into Git or the log | They are made at each run, and stay in a folder that Git ignores. `make secrets` runs before each commit |
+| Tokens of the metadata service get into the log | The clients write down the status of an answer, never its text |
+
+## 6. The release
+
+When sections 3 and 4 have passed:
+
+1. The README and the manual say what was tried, and where.
+2. Tag 0.1.0. The workflow builds, signs and publishes it.
+3. The published packages are verified with the public key and installed on one guest.
+4. The module in the library is released after that, as 0.22.0, tried once with the published package.
+
+## 7. Decisions
+
+1. The DevStack is changed for the time of the test, with a snapshot, and put back.
+2. SPIRE Server and the issuer share one machine. Their own project tests them apart and doubled.
+3. The checks of section 3 run on all five systems, the night on three.
+4. The night lasts eight hours.
+5. If this OpenStack has no metadata service over IPv6, 0.1.0 is released all the same, and says so.
+6. UDP stays for later, as decided before.

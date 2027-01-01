@@ -19,10 +19,10 @@ on "$guest" sh -c 'cat >/usr/local/bin/unlisted; chmod 755 /usr/local/bin/unlist
 on "$guest" sh -c 'cat >/usr/local/bin/listen.py' <"$here/../listen.py"
 on "$guest" sh -c 'cat >/usr/local/bin/night-cost; chmod 755 /usr/local/bin/night-cost' <"$here/night-cost.sh"
 on "$guest" sh -c 'cat >/usr/local/bin/night-memory; chmod 755 /usr/local/bin/night-memory' <"$here/night-memory.sh"
-run night-cost without-before
+run /usr/local/bin/night-cost without-before
 configuration night-more more.yaml
 configuration night good.yaml
-run night-cost with-before
+run /usr/local/bin/night-cost with-before
 
 # The address of IPv6 that is protected, and another from which its clients come: the
 # answer over UDP would be refused if it went to a protected address.

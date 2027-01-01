@@ -40,7 +40,7 @@ fault() {
 	more | good) on "$1" sh -ec 'install -m 0600 "/root/$1.yaml" /etc/identity-guard/config.yaml; sync; systemctl restart identity-guard' - "$2" ;;
 	broken)
 		on "$1" sh -ec 'echo "destinations: [" >/etc/identity-guard/config.yaml; systemctl restart identity-guard'
-		pause 5 40
+		sleep $((12 + RANDOM % 30)) # before that systemd takes no start: five in ten seconds are its limit
 		on "$1" sh -ec 'install -m 0600 /root/good.yaml /etc/identity-guard/config.yaml; sync; systemctl restart identity-guard'
 		;;
 	package) on "$1" sh -ec 'if command -v dpkg; then dpkg -i "$(ls /var/cache/identity-guard/*.deb)"; else rpm -U --force "$(ls /var/cache/identity-guard/*.rpm)"; fi >/dev/null 2>&1; sync' ;;

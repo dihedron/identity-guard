@@ -14,9 +14,9 @@ fetch() {
 	if [[ -n "$end" ]]; then
 		on "$1" sh -ec 'systemctl -q is-active identity-guard
 			for unit in /etc/systemd/system/night-*.service; do systemctl disable --quiet --now "$(basename "$unit")"; done
-			night-cost with-after
+			/usr/local/bin/night-cost with-after
 			if command -v dpkg >/dev/null; then apt-get remove -y -qq identity-guard; else rpm -e identity-guard; fi >/dev/null 2>&1
-			night-cost without-after'
+			/usr/local/bin/night-cost without-after'
 	fi
 	on "$1" sh -c 'journalctl -u identity-guard -o short-unix --no-pager | grep -E "level=ERROR|panic|Failed|failed" >/var/log/night/errors; tar -C /var/log/night -cf - .' | tar -C "$log/$1" -xf -
 }

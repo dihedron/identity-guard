@@ -121,7 +121,7 @@ func each(set, name string, key, value any, do func()) error {
 func (s State) Table(w io.Writer) error {
 	t := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	// a write that fails shows in Flush
-	_, _ = fmt.Fprintln(t, "ADDRESS\tPORT\tUSER\tPROCESS\tACTION")
+	_, _ = fmt.Fprintln(t, "ADDRESS\tPROTO\tPORT\tUSER\tPROCESS\tACTION")
 	open := map[netip.Addr]bool{}
 	var rows [][]string
 	for key, value := range s.keys {
@@ -145,15 +145,15 @@ func (s State) Table(w io.Writer) error {
 		if key.File != (identity.FileID{}) {
 			process = cmp.Or(s.paths[key.File], "not known")
 		}
-		rows = append(rows, []string{ip.String(), port, user, process, string(action)})
+		rows = append(rows, []string{ip.String(), protocolName(key.Protocol), port, user, process, string(action)})
 	}
 	slices.SortFunc(rows, slices.Compare)
 	for _, r := range rows {
-		_, _ = fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\n", r[0], r[1], r[2], r[3], r[4])
+		_, _ = fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\t%s\n", r[0], r[1], r[2], r[3], r[4], r[5])
 	}
 	for _, ip := range slices.SortedFunc(slices.Values(s.addresses), netip.Addr.Compare) {
 		if !open[ip] {
-			_, _ = fmt.Fprintf(t, "%s\tany\t(everyone)\t\tclosed\n", ip)
+			_, _ = fmt.Fprintf(t, "%s\tany\tany\t(everyone)\t\tclosed\n", ip)
 		}
 	}
 	return t.Flush()

@@ -29,7 +29,7 @@ docker run -d --name "$name" --tmpfs /machine:size=6g -v "$work":/work:ro -v "$P
 guest() { docker exec -i "$name" ssh -i /machine/key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 root@localhost "$@"; }
 for _ in $(seq 60); do guest true </dev/null 2>/dev/null && break; sleep 3; done
 guest 'tar -C /root -x' < <(tar -C "$work" -c source.tar inside.sh)
-if guest 'SUITES="tcp persistence" SUITE_TIMEOUT=1500 bash /root/inside.sh' </dev/null >build/lab/arm64.log 2>&1; then
+if guest 'SUITES="policies names persistence" SUITE_TIMEOUT=1500 bash /root/inside.sh' </dev/null >build/lab/arm64.log 2>&1; then
 	echo "passed: arm64: $(grep -m1 LSMs build/lab/arm64.log)"
 else
 	echo "FAILED: arm64 (build/lab/arm64.log)"

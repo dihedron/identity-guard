@@ -38,7 +38,7 @@ On arm64 a part of the tests runs, on an emulated Debian 13 (`make lab-arm64`).
 
 Known limits:
 
-- Policies are for TCP only. Everything else to a protected address is refused, and that includes DNS and time (NTP): Google Cloud and Oracle Cloud have them at the address of the metadata service, so enforcing them there cuts them off. UDP is on the [roadmap](.specs/roadmap.md).
+- Policies are for TCP and UDP. Everything else to a protected address is refused, `ping` too. Google Cloud and Oracle Cloud have their DNS and their time at the address of the metadata service: the manual has the lines that keep them open. This was not tried on these clouds.
 - It does not hold back an administrator of the machine, and it is not a firewall. The manual says what it does not cover.
 
 ## Install

@@ -37,6 +37,7 @@ for _ in $(seq 50); do "$dir/a" >/dev/null 2>&1 && break; sleep .1; done
 
 # start MODE WORDS: the guard, until its log has the words
 start() {
+	: >"$dir/$1.log" # or the log of the one before says that it is in force
 	"$dir/guard" service start --config "$dir/$1.yaml" >"$dir/$1.log" 2>&1 &
 	guard=$!
 	pids+=("$guard")
@@ -63,6 +64,7 @@ connect() {
 }
 udp='import socket; socket.socket(socket.AF_INET, socket.SOCK_DGRAM).connect(("127.0.0.2", 18080))'
 udp6='import socket; socket.socket(socket.AF_INET6, socket.SOCK_DGRAM).sendto(b"x", ("fd00:6967::2", 18080))'
+icmp='import socket; socket.socket(socket.AF_INET, socket.SOCK_RAW, 1).sendto(bytes([8, 0, 247, 255, 0, 0, 0, 0]), ("127.0.0.2", 0))'
 python="$(readlink -f "$(command -v python3)")"
 
 # all: each way to be refused, which ends with the status $1 ($2 for python)
@@ -78,18 +80,20 @@ all() {
 	connect "$1" "$dir/a" -address '[fd00:6967::2]:18079'
 	connect "$2" python3 -c "$udp"
 	connect "$2" python3 -c "$udp6"
+	connect "$2" python3 -c "$icmp"
 }
 # reported FILE MESSAGE: all of them are in the log
 reported() {
 	logged "$1" "msg=$2 user=nobody uid=[0-9]+ program=$dir/a|msg=$2 user=nobody uid=[0-9]+ program=a pid"
-	logged "$1" "msg=$2 user=root uid=0 program=(\"?$dir/)?unlisted .*target=127.0.0.2:18080 reason=\"no policy\""
-	logged "$1" "msg=$2 .*target=127.0.0.2:18079 reason=port"
-	logged "$1" "msg=$2 user=nobody .*target=127.0.0.3:18080 reason=denied"
-	logged "$1" "msg=$2 .*target=\[fd00:6967::2\]:18080 reason=\"no policy\""
-	logged "$1" "msg=$2 .*target=\[fd00:6967::2\]:18079 reason=port"
-	logged "$1" "msg=$2 .*target=\[fd00:6967::2\]:18080 reason=\"not TCP\""
+	logged "$1" "msg=$2 user=root uid=0 program=(\"?$dir/)?unlisted .*target=127.0.0.2:18080 protocol=tcp reason=\"no policy\""
+	logged "$1" "msg=$2 .*target=127.0.0.2:18079 protocol=tcp reason=port"
+	logged "$1" "msg=$2 user=nobody .*target=127.0.0.3:18080 protocol=tcp reason=denied"
+	logged "$1" "msg=$2 .*target=\[fd00:6967::2\]:18080 protocol=tcp reason=\"no policy\""
+	logged "$1" "msg=$2 .*target=\[fd00:6967::2\]:18079 protocol=tcp reason=port"
+	logged "$1" "msg=$2 .*target=\[fd00:6967::2\]:18080 protocol=udp reason=\"no policy\""
 	logged "$1" "msg=$2 user=nobody uid=[0-9]+ euid=0 .*reason=\"real and effective user differ\""
-	logged "$1" "msg=$2 .*program=($python|$(basename "$python")) .*reason=\"not TCP\""
+	logged "$1" "msg=$2 .*program=($python|$(basename "$python")) .*target=127.0.0.2:18080 protocol=udp reason=\"no policy\""
+	logged "$1" "msg=$2 user=root .*target=127.0.0.2:0 protocol=1 reason=protocol"
 }
 
 start enforce 'msg=enforcing '

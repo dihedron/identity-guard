@@ -1,6 +1,6 @@
-"""Echoes over TCP on the addresses of the lab, ports 18079 and 18080, until it is killed.
+"""Echoes over TCP and UDP on the addresses of the lab, ports 18079 and 18080, until it is killed.
 
-Those of IPv6, except ::1, are in the network namespace that addresses.sh makes.
+Over TCP it begins with a "g", and over UDP it answers "hello" with it. Those of IPv6, except ::1, are in the network namespace that addresses.sh makes.
 """
 import ctypes
 import socket
@@ -21,6 +21,12 @@ class Echo(socketserver.BaseRequestHandler):
             pass
 
 
+class Datagram(socketserver.BaseRequestHandler):
+    def handle(self):
+        data, sock = self.request
+        sock.sendto(b"g" if data == b"hello" else data, self.client_address)
+
+
 class Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -30,12 +36,22 @@ class Server6(Server):
     address_family = socket.AF_INET6
 
 
+class DatagramServer(socketserver.ThreadingUDPServer):
+    daemon_threads = True
+
+
+class DatagramServer6(DatagramServer):
+    address_family = socket.AF_INET6
+
+
 def listen(hosts):
     for host in hosts:
         for port in (18079, 18080):
             where = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0][4]
-            server = (Server6 if ":" in host else Server)(where, Echo)
-            threading.Thread(target=server.serve_forever, daemon=True).start()
+            six = ":" in host
+            for server in ((Server6 if six else Server)(where, Echo),
+                           (DatagramServer6 if six else DatagramServer)(where, Datagram)):
+                threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
 listen(HERE)

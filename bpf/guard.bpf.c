@@ -11,7 +11,9 @@
 #define MG_AF_INET 2
 #define MG_AF_INET6 10
 #define MG_SOCK_STREAM 1
+#define MG_SOCK_DGRAM 2
 #define MG_IPPROTO_TCP 6
+#define MG_IPPROTO_UDP 17
 #define MG_EPERM 1
 #define MG_S_IFMT 0170000
 #define MG_S_IFSOCK 0140000
@@ -25,7 +27,7 @@ struct address {
     __u8 bytes[16];
 };
 
-// What a policy is for: a program, a user, an address and a port.
+// What a policy is for: a program, a user, a protocol, an address and a port.
 struct policy_key {
     __u64 ino; // zero, with the next two, for any program
     __u32 dev;
@@ -57,7 +59,7 @@ struct settings {
 enum reason {
     NO_POLICY = 1,
     WRONG_PORT,
-    NOT_TCP,
+    WRONG_PROTOCOL,
     USERS_DIFFER, // real and effective
     NOT_KNOWN,    // a read of the kernel's memory failed
     DENIED,       // by a policy
@@ -72,6 +74,8 @@ struct refusal_key {
     __u32 port;        // host byte order
     __u32 reason;
     __u32 gen; // of the inode
+    __u32 protocol; // zero if not known
+    __u32 zero;
 };
 
 struct refusal {
@@ -134,6 +138,7 @@ struct {
 struct endpoint {
     struct address ip;
     __u16 port; // host byte order
+    __u32 protocol; // zero until check_endpoint
 };
 
 // Who acts: the program and both users. NOT_KNOWN if one of them cannot be read.
@@ -178,6 +183,7 @@ static __noinline int refuse(struct endpoint *e, __u32 reason)
     if (e) {
         key.ip = e->ip;
         key.port = e->port;
+        key.protocol = e->protocol;
     }
     struct refusal *known = bpf_map_lookup_elem(&refusals, &key);
     if (known) {
@@ -238,7 +244,7 @@ static __noinline int authorized(struct endpoint *e)
     if (reason)
         return reason;
 
-    struct policy_key key = {.ip = e->ip, .protocol = MG_IPPROTO_TCP};
+    struct policy_key key = {.ip = e->ip, .protocol = e->protocol};
     __u32 users[3] = {MG_ANY_USER, who.uid, who.euid};
     int one = who.uid == who.euid;
     int allowed = 0, other_port = 0;
@@ -319,7 +325,7 @@ static __always_inline int read_addr(void *address, int len, int message, struct
 }
 
 // Read the actual socket peer rather than the address supplied by the
-// application. An unconnected TCP socket has no protected remote peer.
+// application. An unconnected socket has no protected remote peer.
 // Return 1 for a peer of IPv4 or IPv6, 0 otherwise, -1 if a read fails.
 static __always_inline int read_peer(struct socket *sock, struct endpoint *e)
 {
@@ -356,13 +362,16 @@ static __always_inline int check_endpoint(struct socket *sock, struct endpoint *
     if (!bpf_map_lookup_elem(&protected, &e->ip))
         return 0;
 
-    // Only TCP stream connections are allowed to this IP. Other address-based
-    // connect/send attempts to the IP are refused. This is not a packet firewall.
-    if (BPF_CORE_READ(sock, type) != MG_SOCK_STREAM)
-        return refuse(e, NOT_TCP);
+    // Policies are for the streams of TCP and the datagrams of UDP. Whatever else a
+    // socket sends to this address is refused, raw packets of these two as well.
     struct sock *sk = BPF_CORE_READ(sock, sk);
-    if (!sk || BPF_CORE_READ(sk, sk_protocol) != MG_IPPROTO_TCP)
-        return refuse(e, NOT_TCP);
+    if (!sk)
+        return refuse(e, WRONG_PROTOCOL);
+    e->protocol = BPF_CORE_READ(sk, sk_protocol);
+    int type = BPF_CORE_READ(sock, type);
+    if (!(type == MG_SOCK_STREAM && e->protocol == MG_IPPROTO_TCP) &&
+        !(type == MG_SOCK_DGRAM && e->protocol == MG_IPPROTO_UDP))
+        return refuse(e, WRONG_PROTOCOL);
     // Deliberately use the CURRENT task, not the socket creator's UID.
     int reason = authorized(e);
     return reason ? refuse(e, reason) : 0;

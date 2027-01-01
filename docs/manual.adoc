@@ -129,7 +129,19 @@ ip -6 route get fd00:ec2::254
 
 [IMPORTANT]
 ====
-Google Cloud and Oracle Cloud have their DNS server and their time server at the address of the metadata service. Both need UDP, and policies are for TCP only. So enforcing them for this address stops the machine from looking up names and from setting its clock, unless it asks other servers. Look at `resolvectl status` or `/etc/resolv.conf`, and at `chronyc sources`, first. `mode: observe` shows such refusals with the reason `not TCP`.
+Google Cloud and Oracle Cloud have their DNS server and their time server at the address of the metadata service. Without a policy for them the machine can no longer look up names nor set its clock, unless it asks other servers. Add this to the configuration:
+
+[source,yaml]
+----
+destinations:
+  names-and-time:
+    - {proto: udp, address: 169.254.169.254, ports: [53, 123]}
+    - {proto: tcp, address: 169.254.169.254, ports: [53]} # long answers of DNS
+policies:
+  - {process: any, user: any, destination: names-and-time, action: allow}
+----
+
+It opens only these ports, to everyone. The lab tries it with a DNS server of its own, and not on these clouds: look at the log with `mode: observe` first.
 ====
 
 === The policies
@@ -200,7 +212,7 @@ metadata     spire    /opt/spire/plugins/agent  allow   tcp    fe80::a9fe:a9fe  
 
 | `proto`
 |
-| `tcp`. Everything else to these addresses is refused
+| `tcp` or `udp`. Everything else to these addresses is refused, `ping` too. An address that needs both has two lines
 
 | `address`
 |
@@ -208,7 +220,7 @@ metadata     spire    /opt/spire/plugins/agent  allow   tcp    fe80::a9fe:a9fe  
 
 | `ports`
 |
-| A list of ports that policies can open, or the word `any`. The other ports at this address are closed to everyone
+| A list of ports of this protocol that policies can open, or the word `any`. The other ports at this address are closed to everyone
 
 | `local`
 | `false`
@@ -241,9 +253,10 @@ Take care with `any`:
 
 * `process: any` allows every script and shell of this user. It can be right for an account that does nothing else.
 * A `deny` for a program does not work beside an `allow` for any process, as a copy of the program is another file. identity-guard refuses such a configuration. Deny the user instead.
+* `process: any` with `user: any` opens a destination to everyone. It is for names and time, as in <<The addresses>>, and is an error with `ports: any`.
 * The log has a warning for each such policy at every start.
 
-A field or a name that is not known is an error, and so is a user or a process without a policy. The most are 256 addresses, and 16384 policies, counted for each address and port.
+A field or a name that is not known is an error, and so is a user or a process without a policy. The most are 256 addresses, and 16384 policies, counted for each protocol, address and port.
 
 === The service
 
@@ -260,7 +273,7 @@ The policies are in force when the log says `enforcing`. systemd knows it too: a
 With `mode: observe` nothing is refused. What would be refused is in the log:
 
 ----
-level=WARN msg="would be refused" user=root uid=0 program=/usr/bin/curl pid=4211 target=169.254.169.254:80 reason="no policy" count=1
+level=WARN msg="would be refused" user=root uid=0 program=/usr/bin/curl pid=4211 target=169.254.169.254:80 protocol=tcp reason="no policy" count=1
 ----
 
 . Let it run for some days, and restart the machine once, as some programs ask only at boot.
@@ -302,9 +315,9 @@ sudo identity-guard policy show
 ----
 In force since 2027-01-01T15:04:05+01:00. Mode: enforce, io_uring: compatible, refusals: 42.
 
-ADDRESS          PORT  USER   PROCESS                   ACTION
-169.254.169.254  80    spire  /opt/spire/plugins/agent  allow
-fe80::a9fe:a9fe  80    spire  /opt/spire/plugins/agent  allow
+ADDRESS          PROTO  PORT  USER   PROCESS                   ACTION
+169.254.169.254  tcp    80    spire  /opt/spire/plugins/agent  allow
+fe80::a9fe:a9fe  tcp    80    spire  /opt/spire/plugins/agent  allow
 ----
 
 This comes from the kernel, and not from the file. It says so if the file has changed since.
@@ -350,12 +363,12 @@ Policies only concern the addresses in the configuration. A mistake there can st
 It gets the error `EPERM`, "Operation not permitted", and the log has a line with the user, the program, the target and the reason:
 
 ----
-level=WARN msg=refused user=www-data uid=33 program=/usr/bin/curl pid=4211 target=169.254.169.254:80 reason="no policy" count=1
+level=WARN msg=refused user=www-data uid=33 program=/usr/bin/curl pid=4211 target=169.254.169.254:80 protocol=tcp reason="no policy" count=1
 ----
 
-`no policy`:: This user may not reach this address with this program. If you think that it may: a copy is another file, and so is the version that an update installed after the start. If the program starts another one that makes the connection, that one needs the policy.
+`no policy`:: This user may not reach this address with this program over this protocol. Names that can no longer be looked up are a sign of it, with `protocol=udp` and port 53: see <<The addresses>>. If you think that it may: a copy is another file, and so is the version that an update installed after the start. If the program starts another one that makes the connection, that one needs the policy.
 `port`:: This user may reach the address with this program, but at another port.
-`not TCP`:: Nobody may reach a protected address with another protocol. Names that can no longer be looked up are a sign of it: see <<The addresses>>.
+`protocol`:: Nobody may reach a protected address with anything but TCP and UDP. The field `protocol` has the number, which is 1 for `ping`.
 `real and effective user differ`:: Both have to be the user in the policy, unless it is for any user.
 `denied`:: A policy with the action `deny` is for this user and this program.
 `not known`:: The kernel could not tell who asks, or for what.
@@ -402,9 +415,9 @@ The *other half* is a set of small eBPF programs in C, attached to the security 
 === A decision
 
 . Is this a socket, and is its peer, or the address that is asked for, a protected one? If not, identity-guard has nothing to say. Nearly all traffic ends here, before anybody asks who acts.
-. Is it TCP? If not, refused.
+. Is it TCP or UDP? If not, refused.
 . Who acts? That is the user, and the file that this process runs, which is known by its device, its inode and the generation of it.
-. Does a policy for this address and port deny it, for this or any user and this or any process? Then refused.
+. Does a policy for this protocol, address and port deny it, for this or any user and this or any process? Then refused.
 . Does one allow it? If not, refused. If the real and the effective user are not the same, only policies for any user count here.
 
 If the kernel cannot tell one of these, the answer is no. If another security module said no before, that stands.
@@ -414,8 +427,8 @@ If the kernel cannot tell one of these, the answer is no. If another security mo
 |===
 | Hook | When
 
-| `socket_connect` | A program opens a connection
-| `socket_sendmsg` | It sends, which can also open a connection (TCP Fast Open)
+| `socket_connect` | A program opens a connection, or gives a socket of UDP its peer
+| `socket_sendmsg` | It sends, which can also open a connection (TCP Fast Open) or name the receiver of a single datagram
 | `socket_recvmsg` | It receives
 | `file_receive` | It gets an open socket from another process
 | `file_permission` | It reads or writes a socket as a file, also with `sendfile` and `splice`
@@ -433,6 +446,7 @@ The sum in the configuration is compared once, at the start. fs-verity then guar
 * *What an allowed program does.* If it can be made to run the code or pass on the answers of somebody else, the policy works for them too. Keep such programs small, and never allow a shell.
 * *Other ways to the service:* an address that is not in the configuration, a relay on another machine, a gateway that translates an address of its own into that of the service (as NAT64 does), or packets that a privileged process makes itself.
 * *A service on the machine itself.* If a protected address belongs to the machine, as with an agent that gives credentials to containers, a program on the same machine may use this address for its own end of the connection, too. Then the service needs a policy to answer, for a destination with `any` port. Connections from containers with a network of their own are not concerned.
+* *An answer over UDP on a socket without a peer.* The question is checked when it is sent. But if the socket is not connected, the kernel does not say where an answer comes from. So do not open something secret over UDP.
 * *Every path through the kernel.* identity-guard covers the hooks above, which the tests try on real kernels. Parts of the kernel that do not ask these hooks are not covered.
 * *Connections that are already open* are not closed. They are of no more use to a process that no policy allows.
 

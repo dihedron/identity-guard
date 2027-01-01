@@ -128,10 +128,11 @@ type Config struct {
 // AnyUser is the number for every user in a Rule. No account can have it.
 const AnyUser = 1<<32 - 1
 
-// Rule is a policy that is written out: one address and port.
+// Rule is a policy that is written out: one protocol, address and port.
 type Rule struct {
 	Process string // empty is any
 	UID     uint32 // AnyUser is any
+	Proto   string // tcp or udp
 	Address netip.Addr
 	Port    uint16 // 0 is any
 	Action  Action
@@ -245,11 +246,12 @@ func parseAddress(text string) (netip.Addr, error) {
 // validateDestinations refuses addresses and ports that are wrong, or there twice.
 func (c Config) validateDestinations() error {
 	type endpoint struct {
-		ip   netip.Addr
-		port uint16 // 0 is any
+		proto string
+		ip    netip.Addr
+		port  uint16 // 0 is any
 	}
 	ports := map[endpoint]bool{}
-	protected := map[netip.Addr]bool{}
+	used := map[endpoint]bool{} // with port 0: an address that has ports of this protocol
 	for _, name := range slices.Sorted(maps.Keys(c.Destinations)) {
 		if err := checkName("destinations", name); err != nil {
 			return err
@@ -258,8 +260,8 @@ func (c Config) validateDestinations() error {
 			return fmt.Errorf("destination %q: it needs at least one address", name)
 		}
 		for _, place := range c.Destinations[name] {
-			if place.Proto != "tcp" {
-				return fmt.Errorf("destination %q: proto must be tcp (got %q)", name, place.Proto)
+			if place.Proto != "tcp" && place.Proto != "udp" {
+				return fmt.Errorf("destination %q: proto must be tcp or udp (got %q)", name, place.Proto)
 			}
 			ip, err := parseAddress(place.Address)
 			if err != nil {
@@ -271,20 +273,21 @@ func (c Config) validateDestinations() error {
 			if slices.Contains(place.Ports.List, 0) {
 				return fmt.Errorf("destination %q: 0 is not a port; for all of them write ports: any", name)
 			}
-			if ports[endpoint{ip, 0}] || protected[ip] && place.Ports.Any {
-				return fmt.Errorf("destination %q: %s is there twice, and once with any port", name, ip)
+			whole := endpoint{place.Proto, ip, 0}
+			if ports[whole] || used[whole] && place.Ports.Any {
+				return fmt.Errorf("destination %q: %s is there twice, and once with any port of %s", name, ip, place.Proto)
 			}
 			for _, port := range place.Ports.orZero() {
-				if ports[endpoint{ip, port}] {
-					return fmt.Errorf("destination %q: %s is there twice with port %d", name, ip, port)
+				if ports[endpoint{place.Proto, ip, port}] {
+					return fmt.Errorf("destination %q: %s is there twice with %s port %d", name, ip, place.Proto, port)
 				}
-				ports[endpoint{ip, port}] = true
+				ports[endpoint{place.Proto, ip, port}] = true
 			}
-			protected[ip] = true
+			used[whole] = true
 		}
 	}
-	if len(protected) > MaxAddresses {
-		return fmt.Errorf("%d addresses: the most are %d", len(protected), MaxAddresses)
+	if n := len(c.Addresses()); n > MaxAddresses {
+		return fmt.Errorf("%d addresses: the most are %d", n, MaxAddresses)
 	}
 	return nil
 }
@@ -334,7 +337,7 @@ func (c Config) validatePolicies() error {
 		for _, place := range places {
 			count += len(place.Ports.orZero())
 			if p.Process == Any && p.User == Any && p.Action == Allow && place.Ports.Any {
-				return fmt.Errorf("%s: this leaves %s without protection: take it out of the destinations", p, place.Address)
+				return fmt.Errorf("%s: this leaves %s without protection over %s: take it out of the destinations", p, place.Address, place.Proto)
 			}
 		}
 		if p.Action == Deny && p.Process != Any {
@@ -467,7 +470,7 @@ func (c Config) Without(users, processes map[string]error) Config {
 	return c
 }
 
-// WriteOut makes a rule of each policy, address and port, with the numbers of the users.
+// WriteOut makes a rule of each policy, protocol, address and port, with the numbers of the users.
 func (c Config) WriteOut(uids map[string]uint32) []Rule {
 	var rules []Rule
 	for _, p := range c.Policies {
@@ -480,7 +483,7 @@ func (c Config) WriteOut(uids map[string]uint32) []Rule {
 		}
 		for _, place := range c.Destinations[p.Destination] {
 			for _, port := range place.Ports.orZero() {
-				rules = append(rules, Rule{Process: process, UID: uid, Address: netip.MustParseAddr(place.Address), Port: port, Action: p.Action})
+				rules = append(rules, Rule{Process: process, UID: uid, Proto: place.Proto, Address: netip.MustParseAddr(place.Address), Port: port, Action: p.Action})
 			}
 		}
 	}

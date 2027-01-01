@@ -38,6 +38,16 @@ On each of the five systems, unless the line says otherwise:
 | 8 | Other traffic works: names, time, the repositories of the distribution, SSH |
 | 9 | Over UDP the metadata address is refused to everybody, as nobody has a policy for it there. In a second configuration a DNS server of the lab is a protected address: everyone looks up names there with UDP, and the other ports are refused |
 
+### What came out
+
+On 2027-01-01 all nine checks passed on the five systems, the fifth on AlmaLinux 9 and Ubuntu 26.04, with commit `3e7dd22`.
+
+- The metadata service of this DevStack answers over IPv6 too, so check 4 is complete.
+- For check 9 the protected DNS server was `1.1.1.1`, and not one of the lab.
+- In check 3 the other users had a copy of our client, and not of the plugin. For identity-guard both are programs with a policy.
+- A short rehearsal of the night found a fault that no other test had seen. The service did not notice that the old policies were gone, because the question needed a right that it does not have, and so each change took five seconds more and logged an error. The suites had started it as `root` with all rights. It is fixed, the suite of the package looks for errors in the log now, and all checks were repeated after that.
+- While the DevStack copied images its disk was busy for minutes. Some checks gave up waiting then, and passed when nothing ran beside them.
+
 ## 4. The night
 
 Eight hours, from 22:00 to 06:00, on three guests: AlmaLinux 9 with the oldest kernel, Ubuntu 26.04 with the newest, and Debian 13. It is checked every hour.

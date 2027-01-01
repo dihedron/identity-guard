@@ -7,3 +7,5 @@
 | [visibility.md](visibility.md) | Built: stage 1, refusals in the log and a mode that only observes |
 | [destinations.md](destinations.md) | Built: stage 2, several addresses and IPv6 |
 | [udp.md](udp.md) | Later, after 0.1.0: names and time over UDP |
+| [policies.md](policies.md) | Approved: stage 2b, the configuration in four lists |
+| [persistence.md](persistence.md) | Approved: stage 3, the policy stays in force without the service |

@@ -37,10 +37,11 @@ case "$step" in
 	install_package
 	install -d -m 0755 "$clients"
 	for name in agent other; do install -m 0755 /root/agent "$clients/$name.new"; mv "$clients/$name.new" "$clients/$name"; done
+	sha256sum "$clients/agent" >/usr/lib/identity-guard/sums.d/agent # as if it came with a package
 	cat >"$conf" <<-YAML
 		destinations: {metadata: [{proto: tcp, address: 192.0.2.254, ports: [80]}]}
 		users: {root: {name: root}}
-		processes: {agent: {path: $clients/agent, sha256: $(sha256sum "$clients/agent" | cut -d' ' -f1)}}
+		processes: {agent: {path: $clients/agent, sha256: packaged}}
 		policies: [{process: agent, user: root, destination: metadata, action: allow}]
 	YAML
 	chmod 0600 "$conf"
@@ -80,7 +81,7 @@ case "$step" in
 		[[ "$began" == 0 || "$began" -gt "$ready" ]] || { echo "$unit began before identity-guard was ready"; exit 1; }
 	done
 	cp "$conf" /root/good.yaml
-	sed -i -E 's/sha256: [0-9a-f]{64}/sha256: '"$(printf '%064d' 0)"'/' "$conf"
+	sed -i 's/sha256: packaged/sha256: '"$(printf '%064d' 0)"'/' "$conf"
 	;;
 2) # the sum was wrong
 	expect 3 3

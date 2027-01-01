@@ -78,7 +78,7 @@ sudo apt install ./dist/identity-guard_*_linux_amd64.deb
 ```bash
 # the program, of root, and its sum for the configuration. Take one that is linked statically
 sudo install -D -o root -g root -m 0755 agent /opt/identity-guard/agent
-sha256sum /opt/identity-guard/agent
+sha256sum /opt/identity-guard/agent   # a package can bring it: see "Updates by a package" in the manual
 
 # the policies
 sudo install -m 0600 /etc/identity-guard/config.example.yaml /etc/identity-guard/config.yaml

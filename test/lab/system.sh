@@ -21,7 +21,7 @@ if command -v apt-get >/dev/null; then
 else
 	package=/root/identity-guard.rpm
 	tools() {
-		dnf install -y -q gcc pkgconf-pkg-config python3 python3-pyyaml xfsprogs iproute dnsmasq >/dev/null
+		dnf install -y -q gcc pkgconf-pkg-config python3 python3-pyyaml xfsprogs iproute dnsmasq rpm-build >/dev/null
 		# version 8 has no io_uring
 		[[ "$(rpm -E %rhel)" == 8 ]] || dnf install -y -q --enablerepo=crb liburing-devel >/dev/null
 	}

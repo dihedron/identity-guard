@@ -107,7 +107,10 @@ for i in 1 2 3 4 5 6 7 8; do
 	version=$((5 + i % 2))
 	if [[ "$package" == *.deb ]]; then timeout -s KILL ".0$i" dpkg -i --force-downgrade "$work/$version.pkg" >/dev/null 2>&1 || true
 	else timeout -s KILL ".0$i" rpm -U --force --nosignature "$work/$version.pkg" >/dev/null 2>&1 || true; fi
-	[[ "$(probe)" =~ ^(0|3|127)$ ]]
+	got="$(probe)"
+	[[ "$got" =~ ^(0|3|127)$ ]] || { echo "the program ended with $got after the kill"; ls -la /usr/bin/ig-probe*; /usr/bin/ig-probe; exit 1; }
+	# a killed rpm 4.14 leaves locks in these files, and every other rpm waits for them
+	find /var/lib/rpm -maxdepth 1 -name '__db.*' -delete 2>/dev/null || true
 	# a child of dpkg may still run, and rpm names its files after the second of the clock
 	for _ in 1 2 3 4 5; do
 		sleep 1

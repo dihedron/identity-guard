@@ -6,19 +6,21 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"os"
 	"strings"
 
-	"example.com/metadata-guard/internal/config"
-	"example.com/metadata-guard/internal/identity"
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
 	"github.com/cilium/ebpf/rlimit"
+	"github.com/dihedron/identity-guard/internal/config"
+	"github.com/dihedron/identity-guard/internal/identity"
 )
 
-// These types mirror the exact C map layouts.
+// Key is one grant: a program, by its inode, and a user. Like policy, it has the
+// layout of the map in C.
 type Key struct {
 	Ino uint64
 	Dev uint32
@@ -30,11 +32,14 @@ type policy struct {
 	TargetPort uint32 // zero permits any TCP port
 }
 
+// Verified holds the grants of a configuration, and its programs, which stay open
+// so that no other file can get their inodes.
 type Verified struct {
 	Files []*os.File
 	Keys  []Key
 }
 
+// Close closes the programs: only after the policy has ended.
 func (v *Verified) Close() {
 	for _, f := range v.Files {
 		_ = f.Close()
@@ -72,11 +77,13 @@ func Verify(c config.Config) (*Verified, error) {
 	return v, nil
 }
 
+// networkWord is an address as the kernel keeps it: its four bytes, in order.
 func networkWord(ip netip.Addr) uint32 {
 	a := ip.As4()
 	return binary.NativeEndian.Uint32(a[:])
 }
 
+// Preflight fails, with what to do, on a machine that cannot load the policy.
 func Preflight() error {
 	if os.Getuid() != 0 || os.Geteuid() != 0 {
 		return fmt.Errorf("run as root in the initial host user namespace")
@@ -101,13 +108,16 @@ func Preflight() error {
 	return nil
 }
 
+// Guard is a policy that is in force.
 type Guard struct {
 	collection  *ebpf.Collection
 	links       []link.Link
 	mode        config.UringMode
 	uringReader *ringbuf.Reader
+	log         *slog.Logger
 }
 
+// Close takes the policy out of the kernel.
 func (g *Guard) Close() error {
 	var errs []error
 	for i := len(g.links) - 1; i >= 0; i-- {
@@ -127,15 +137,16 @@ func (g *Guard) Close() error {
 }
 
 // Attach loads the object and installs all hooks. The caller must keep both
-// the returned Guard and Verified alive and close Guard before Verified.
-func Attach(c config.Config, v *Verified, objectPath string) (_ *Guard, err error) {
+// the returned Guard and Verified alive and close Guard before Verified. What the
+// guard has to say while it runs goes to log.
+func Attach(c config.Config, v *Verified, objectPath string, log *slog.Logger) (_ *Guard, err error) {
 	if err := Preflight(); err != nil {
 		return nil, err
 	}
 	if err := rlimit.RemoveMemlock(); err != nil {
 		return nil, fmt.Errorf("raise BPF memlock: %w", err)
 	}
-	g := &Guard{mode: c.IOUring.Mode}
+	g := &Guard{mode: c.IOUring.Mode, log: log}
 	defer func() {
 		if err != nil {
 			_ = g.Close()
@@ -145,7 +156,7 @@ func Attach(c config.Config, v *Verified, objectPath string) (_ *Guard, err erro
 	if err != nil {
 		return nil, fmt.Errorf("open trusted BPF object: %w", err)
 	}
-	defer object.Close()
+	defer func() { _ = object.Close() }()
 	spec, err := ebpf.LoadCollectionSpecFromReader(object)
 	if err != nil {
 		return nil, fmt.Errorf("parse BPF object: %w", err)

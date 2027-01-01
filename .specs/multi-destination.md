@@ -1,8 +1,11 @@
 # Proposed next policy model: per-user, per-executable IP/protocol/port grants
 
+- **Status:** Proposed. It came with the imported code and is not built
+- **Related specs:** `identity-guard.md`
+
 This is a design, not an implemented schema. The current loader still accepts
-the single IPv4 TCP `target` configuration in examples/config.yaml. The
-proposed multi-destination YAML is in multi-destination.proposed.yaml. The
+the single IPv4 TCP `target` configuration in `packaging/config.example.yaml`. The
+proposed multi-destination YAML is in multi-destination.yaml. The
 io_uring mode selection is already implemented, independently of this design.
 
 ## Schema and semantics

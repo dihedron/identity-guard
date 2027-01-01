@@ -17,11 +17,13 @@ import (
 
 const fsVerityFlag = 0x00100000 // FS_VERITY_FL in linux/fs.h
 
+// FileID tells a file from every other one on the machine, as the kernel does.
 type FileID struct {
 	Ino uint64
 	Dev uint32 // kernel dev_t: 12-bit major, 20-bit minor
 }
 
+// device turns the device number that stat gives into the one of the kernel.
 func device(dev uint64) (uint32, error) {
 	major, minor := unix.Major(dev), unix.Minor(dev)
 	if major >= 1<<12 || minor >= 1<<20 {
@@ -30,6 +32,7 @@ func device(dev uint64) (uint32, error) {
 	return major<<20 | minor, nil
 }
 
+// ID identifies an open file.
 func ID(f *os.File) (FileID, error) {
 	var st unix.Stat_t
 	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
@@ -50,7 +53,7 @@ func OpenProtected(path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer func() { unix.Close(dir) }()
+	defer func() { _ = unix.Close(dir) }()
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
 	check := func(fd int, kind uint32) error {
 		var st unix.Stat_t
@@ -72,7 +75,7 @@ func OpenProtected(path string) (*os.File, error) {
 				return nil, err
 			}
 			if err := check(fd, unix.S_IFREG); err != nil {
-				unix.Close(fd)
+				_ = unix.Close(fd)
 				return nil, err
 			}
 			return os.NewFile(uintptr(fd), path), nil
@@ -82,10 +85,10 @@ func OpenProtected(path string) (*os.File, error) {
 			return nil, err
 		}
 		if err := check(next, unix.S_IFDIR); err != nil {
-			unix.Close(next)
+			_ = unix.Close(next)
 			return nil, err
 		}
-		unix.Close(dir)
+		_ = unix.Close(dir)
 		dir = next
 	}
 	return nil, fmt.Errorf("invalid file path")
@@ -100,12 +103,13 @@ func Verify(path, expected string) (*os.File, FileID, error) {
 	}
 	id, err := verify(f, expected)
 	if err != nil {
-		f.Close()
+		_ = f.Close()
 		return nil, FileID{}, fmt.Errorf("%s: %w", path, err)
 	}
 	return f, id, nil
 }
 
+// verify does the checks of Verify on the open file.
 func verify(f *os.File, expected string) (FileID, error) {
 	var st unix.Stat_t
 	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
@@ -131,6 +135,7 @@ func verify(f *os.File, expected string) (FileID, error) {
 	return ID(f)
 }
 
+// checkSHA256 fails unless r has the checksum expected, in hexadecimal digits.
 func checkSHA256(r io.Reader, expected string) error {
 	want, err := hex.DecodeString(expected)
 	if err != nil || len(want) != sha256.Size {

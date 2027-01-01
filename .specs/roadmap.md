@@ -12,6 +12,7 @@
 | 4 | More systems, and an easier setup | ([systems.md](systems.md)) Ubuntu 26.04, Enterprise Linux 9 and 10 and arm64 in the lab. Programs that load shared libraries are refused, unless the configuration allows it. A module of sidera's library that installs it, seals the programs and writes the configuration |
 | 4b | Names and time | ([udp.md](udp.md)) Policies for UDP, for the clouds that have DNS and time at the address of the metadata service |
 | 4c | Nothing to prepare on the disk | ([write-protection.md](write-protection.md)) identity-guard refuses writes to the programs itself, in place of fs-verity, and Enterprise Linux 8 |
+| 4d | Updates by packages | ([packaged-sums.md](packaged-sums.md)) The package of a program brings its new checksum |
 | 5 | Release 0.1.0 | ([acceptance.md](acceptance.md)) The whole in a real lab, as below, and then the release |
 | Later | | Metrics for Prometheus |
 

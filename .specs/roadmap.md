@@ -1,13 +1,14 @@
 # Roadmap
 
 - **Status:** Approved, 2027-01-01. Everything in the stages goes into one release, 0.1.0. Each stage gets a specification of its own, which is approved before it is built
-- **Related specs:** [identity-guard.md](identity-guard.md), [visibility.md](visibility.md), [destinations.md](destinations.md), [udp.md](udp.md)
+- **Related specs:** [identity-guard.md](identity-guard.md), [visibility.md](visibility.md), [destinations.md](destinations.md), [grants.md](grants.md), [persistence.md](persistence.md), [udp.md](udp.md)
 
 | Stage | Goal | What is in it |
 | --- | --- | --- |
 | 1 | See what it does | [visibility.md](visibility.md): refusals in the log, a mode that only observes, the compiled policy inside the program, systemd knows when the policy is in force, and an error on file systems where a grant would never match |
 | 2 | Cover every address | IPv6, and grants for a user, a program, a destination and a port. TCP only. The configuration changes, and the old one is not read any more ([destinations.md](destinations.md)) |
-| 3 | No gaps | The policy stays in the kernel when the service stops, fails or starts again. A change goes into force without a gap. It is there before the network is, at boot. `policy show` and `policy remove` |
+| 2b | A clearer configuration | Four lists: destinations, users, processes, and grants that allow or deny, with the word `any` ([grants.md](grants.md)) |
+| 3 | No gaps | ([persistence.md](persistence.md)) The policy stays in the kernel when the service stops, fails or starts again. A change goes into force without a gap. It is there before the network is, at boot. `policy show` and `policy remove` |
 | 4 | More systems, and an easier setup | Ubuntu 26.04, Enterprise Linux 9 and 10 and arm64 in the lab. Programs that load shared libraries are refused, unless the configuration allows it. A module of sidera's library that installs it, seals the programs and writes the configuration |
 | 5 | Release 0.1.0 | The whole in a real lab, as below, and then the release |
 | Later | | UDP, and destinations that are open to everyone, for the clouds that have DNS and time at the address of the metadata service ([udp.md](udp.md)); metrics for Prometheus |

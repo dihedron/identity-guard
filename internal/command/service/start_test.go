@@ -30,7 +30,7 @@ func TestKeep(t *testing.T) {
 func TestChooseWithoutConfiguration(t *testing.T) {
 	nowhere := command.File{Path: "/nowhere/config.yaml"}
 	for _, inForce := range []bool{false, true} {
-		if _, _, _, err := choose(nowhere, nowhere, inForce); err == nil {
+		if _, _, _, err := choose(nowhere, nowhere, inForce, nil); err == nil {
 			t.Errorf("in force %v: accepted", inForce)
 		}
 	}

@@ -2,7 +2,7 @@
 # Runs the policy for real, on virtual machines that it makes and deletes: the
 # tests load programs into the kernel, so they never run on your own machine.
 #
-#   test/lab/lab.sh [IMAGE...]      (default: the five systems that are supported)
+#   test/lab/lab.sh [IMAGE...]      (default: the six systems that are supported)
 #
 # Each image gets a machine, and they run side by side, with 2 GiB of memory each.
 # An image needs cloud-init, and apt with GRUB or dnf with grubby. The listeners of the
@@ -22,7 +22,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 images=("$@")
-[[ ${#images[@]} -gt 0 ]] || images=(images:debian/13/cloud ubuntu:24.04 ubuntu:26.04 images:almalinux/9/cloud local:sidera-rocky10)
+[[ ${#images[@]} -gt 0 ]] || images=(images:debian/13/cloud ubuntu:24.04 ubuntu:26.04 images:rockylinux/8/cloud images:almalinux/9/cloud local:sidera-rocky10)
 lxc() { command lxc --project "${LXD_PROJECT:-default}" "$@" </dev/null; }
 where=()
 [[ -z "${LXD_NETWORK:-}" ]] || where+=(--network "$LXD_NETWORK")

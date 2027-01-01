@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run ONLY on a disposable Linux VM with fs-verity and the BPF LSM active.
+# Run ONLY on a disposable Linux VM with the BPF LSM active.
 # Targets listeners of TCP and UDP on its own addresses (addresses.sh), never a cloud metadata endpoint.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -9,7 +9,7 @@ getent passwd nobody >/dev/null
 getent passwd daemon >/dev/null
 [[ -x build/identity-guard ]] || { echo "run make first"; exit 1; }
 
-# Override if /opt's filesystem does not support fs-verity.
+# Override if /opt is neither on ext4 nor on XFS.
 test_parent="${TEST_PARENT:-/opt}"
 dir="$(mktemp -d "$test_parent/identity-guard-test.XXXXXX")"
 chmod 0755 "$dir"
@@ -26,7 +26,6 @@ install -m 0755 build/client "$dir/a"
 for name in b c unlisted; do
   install -m 0755 "$dir/a" "$dir/$name"
 done
-for name in a b c unlisted; do build/identity-guard process seal "$dir/$name"; done
 
 hash="$(sha256sum "$dir/a" | cut -d' ' -f1)"
 cat > "$dir/config.yaml" <<YAML

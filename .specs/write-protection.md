@@ -1,6 +1,6 @@
 # Stage 4c: programs that nobody can write, and Enterprise Linux 8
 
-- **Status:** Approved, 2027-01-01. Not built yet
+- **Status:** Approved and built, 2027-01-01. The checks on the DevStack and the night are still to be repeated
 - **Related specs:** [roadmap.md](roadmap.md), [persistence.md](persistence.md), [systems.md](systems.md), [acceptance.md](acceptance.md)
 
 ## 1. Goal
@@ -26,7 +26,7 @@ After this stage identity-guard refuses writes to these files itself. There is n
 
 1. Each program is opened and checked as today: the path, the owner, the mode, the kind of file, and the file system.
 2. The new policy set is loaded with these files in a new map, `programs`, and its two hooks for writing are attached. From here on nobody can begin to write.
-3. The start asks the kernel for a read lease on each file, and gives it back. The kernel refuses it while anybody has the file open, or mapped, for writing.
+3. The start asks the kernel for a read lease on each file, and gives it back. The kernel refuses it while anybody has the file open, or mapped, for writing. For an instant this is also so while it refuses somebody to open the file, so the start asks again for up to a second: as nobody can begin to write any more, one moment without a writer is enough.
 4. The checksums are computed and compared.
 5. The policies are written, all maps are frozen, and the hooks for connections are attached.
 
@@ -43,7 +43,7 @@ The old policy set protects its files until the new one is complete, as in [pers
 
 | Hook | What it refuses |
 | --- | --- |
-| `file_open` | To open a file in `programs` for writing |
+| `file_open` | To open a file in `programs` for writing, or with the flag that empties it |
 | `path_truncate` | To truncate one by its path |
 
 - The key is that of a process in a policy: device, inode and generation. So it counts whatever path, link or mount leads to the file.
@@ -85,7 +85,7 @@ Its kernel is a 4.18 with the eBPF of a much later one. Tried on Rocky Linux 8.1
 | The disk is written past the file system | Nothing. fs-verity would have noticed it when the file is read | Only root can do it, and we do not protect from root. This is what we give up |
 | The inode goes to another file | The generation, as before | |
 | Somebody uses the protection to block an update | Only root writes the configuration, and a file can always be replaced | |
-| A mistake in the two hooks disturbs the whole machine, as every file is opened through them | They look only at files opened for writing, and refuse only what is in `programs`. If something cannot be read, the file is let through, which is the opposite of the rule for connections, and there is an error in the log | A write that could not be recognised. The checksum finds it at the next start |
+| A mistake in the two hooks disturbs the whole machine, as every file is opened through them | They look only at files opened for writing, and refuse only what is in `programs`. If something cannot be read, the file is let through, which is the opposite of the rule for connections | A write that could not be recognised. The checksum finds it at the next start |
 | Shared libraries of a program with `dynamic: true` | Nothing, as before | Whoever writes the word accepts it |
 
 ## 7. Tests

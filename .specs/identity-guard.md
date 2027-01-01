@@ -51,9 +51,9 @@ Everything is verified before anything is loaded; one failure stops the start.
 
 1. The configuration and each program are opened without following a symbolic link. They, and every directory above them, belong to root, and neither group nor others can write them.
 2. A program is a regular ELF file, executable, with one link and without setuid or setgid.
-3. fs-verity is on for it, so that its content cannot change any more.
-4. Its SHA-256 is that of the configuration.
-5. `stat` gives the device number that the kernel has for its mount. btrfs does not, and is refused.
+3. It is on ext4 or XFS.
+4. Nobody can write to it any more, and nobody has it open for writing ([write-protection.md](write-protection.md)).
+5. Its SHA-256 is that of the configuration.
 
 A policy also has the generation of the inode, so that no other file gets it ([persistence.md](persistence.md)). At boot, a program or user that fails only loses its policies.
 
@@ -66,10 +66,11 @@ A policy also has the generation of the inode, so that no other file gets it ([p
 | `socket_recvmsg` | The peer of the connection |
 | `file_receive` | The peer, when a process gets a socket from another one |
 | `file_permission` | The peer, at each read and write of a socket as a file (`sendfile`, `splice`) |
+| `file_open`, `path_truncate` | Whether somebody writes to a program that has policies ([write-protection.md](write-protection.md)) |
 
 - A refusal of another LSM before this one stands.
 - If the kernel cannot read what the decision needs, the operation is refused.
-- The maps with the policies are frozen before the programs are attached.
+- The maps with the policies are frozen before the hooks for connections are attached.
 - All is pinned: the policies stay when the process ends ([persistence.md](persistence.md)).
 
 | Map | Key | Value |
@@ -108,7 +109,7 @@ The status is 0 for success, 1 for a failure and 3 for a wrong command line.
 | Threat | What is done | What remains |
 | --- | --- | --- |
 | A program of any user asks for the credentials of the machine, for example after a flaw in a web application | No policy, no connection | Programs that a policy allows |
-| An allowed program is replaced or changed | Inode, fs-verity, SHA-256, and directories of root | What the program loads at run time: use static programs |
+| An allowed program is replaced or changed | Inode, SHA-256, refusal of writes, and directories of root | What the program loads at run time: use static programs |
 | A connection is passed on to another process | The process that uses it is checked | Data that an allowed program passes on |
 | An allowed program is made to do somebody else's work | Nothing | Policies only for small programs made for the purpose, never for a shell or an interpreter |
 | The service is stopped or fails | The policies stay in force; at boot they are there before the network | |

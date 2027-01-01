@@ -58,7 +58,7 @@ nfpms:
     maintainer: "Andrea Funtò <dihedron.dev@gmail.com>"
     description: |
       Lets only chosen users, running programs that are verified by their
-      checksum and by fs-verity, reach chosen addresses, such as the metadata
+      checksum, reach chosen addresses, such as the metadata
       service of a cloud machine.
     vendor: "Andrea Funtò"
     license: "AGPL-3.0-only"

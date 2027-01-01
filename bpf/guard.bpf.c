@@ -20,11 +20,21 @@
 #define MG_SOCKFS_MAGIC 0x534F434B
 #define MG_MAY_WRITE 2
 #define MG_MAY_READ 4
+#define MG_FMODE_WRITE 2
+#define MG_O_TRUNC 01000
 
 // An address in its only form here: 16 bytes in the order of the network, and IPv4
 // as ::ffff:a.b.c.d.
 struct address {
     __u8 bytes[16];
+};
+
+// Tells a file from every other one. In policy_key and refusal_key it is without this
+// struct, and with the fields in the same order.
+struct file_id {
+    __u64 ino;
+    __u32 dev;
+    __u32 gen; // changes when the file system uses the inode again
 };
 
 // What a policy is for: a program, a user, a protocol, an address and a port.
@@ -63,6 +73,7 @@ enum reason {
     USERS_DIFFER, // real and effective
     NOT_KNOWN,    // a read of the kernel's memory failed
     DENIED,       // by a policy
+    WRITE,        // to the file of a program that has policies
 };
 
 // Refusals with the same key are one line in the log, with a count.
@@ -70,7 +81,7 @@ struct refusal_key {
     __u64 ino;
     __u32 dev;
     __u32 uid, euid;
-    struct address ip; // zero if not known
+    struct address ip; // zero if not known; for WRITE the file_id of what was written
     __u32 port;        // host byte order
     __u32 reason;
     __u32 gen; // of the inode
@@ -99,6 +110,19 @@ struct {
     __type(key, struct policy_key);
     __type(value, __u8);
 } policies SEC(".maps");
+
+// The programs of the policies, which nobody may write. The path is for "policy show":
+// nothing here reads it.
+struct program {
+    char path[256];
+};
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 1); // the loader says how many there are
+    __type(key, struct file_id);
+    __type(value, struct program);
+} programs SEC(".maps");
 
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -141,6 +165,18 @@ struct endpoint {
     __u32 protocol; // zero until check_endpoint
 };
 
+// What file an inode is. Not zero if the kernel cannot read it.
+static __always_inline int read_file_id(struct inode *inode, struct file_id *id)
+{
+    unsigned long ino = 0;
+    if (!inode || BPF_CORE_READ_INTO(&ino, inode, i_ino) ||
+        BPF_CORE_READ_INTO(&id->dev, inode, i_sb, s_dev) ||
+        BPF_CORE_READ_INTO(&id->gen, inode, i_generation) || !ino)
+        return -1;
+    id->ino = ino;
+    return 0;
+}
+
 // Who acts: the program and both users. NOT_KNOWN if one of them cannot be read.
 static __always_inline int identify(struct refusal_key *who, struct file **program)
 {
@@ -157,15 +193,12 @@ static __always_inline int identify(struct refusal_key *who, struct file **progr
     if (!exe)
         return NOT_KNOWN;
     *program = exe;
-    struct inode *inode = BPF_CORE_READ(exe, f_inode);
-    if (!inode)
+    struct file_id id = {};
+    if (read_file_id(BPF_CORE_READ(exe, f_inode), &id))
         return NOT_KNOWN;
-    unsigned long ino = 0;
-    if (BPF_CORE_READ_INTO(&ino, inode, i_ino) ||
-        BPF_CORE_READ_INTO(&who->dev, inode, i_sb, s_dev) ||
-        BPF_CORE_READ_INTO(&who->gen, inode, i_generation) || !ino)
-        return NOT_KNOWN;
-    who->ino = ino;
+    who->ino = id.ino;
+    who->dev = id.dev;
+    who->gen = id.gen;
     return 0;
 }
 
@@ -367,7 +400,7 @@ static __always_inline int check_endpoint(struct socket *sock, struct endpoint *
     struct sock *sk = BPF_CORE_READ(sock, sk);
     if (!sk)
         return refuse(e, WRONG_PROTOCOL);
-    e->protocol = BPF_CORE_READ(sk, sk_protocol);
+    e->protocol = BPF_CORE_READ_BITFIELD_PROBED(sk, sk_protocol);
     int type = BPF_CORE_READ(sock, type);
     if (!(type == MG_SOCK_STREAM && e->protocol == MG_IPPROTO_TCP) &&
         !(type == MG_SOCK_DGRAM && e->protocol == MG_IPPROTO_UDP))
@@ -473,6 +506,40 @@ int BPF_PROG(mg_file_permission, struct file *file, int mask, int ret)
     if (!(mask & (MG_MAY_READ | MG_MAY_WRITE)))
         return 0;
     return check_socket_file(file);
+}
+
+// Refuses a write to a program that has policies: its checksum has to stay true. What
+// the kernel cannot read is let through, the other way round than for connections, as
+// nearly every file is none of ours; the next start computes the checksum again.
+static __always_inline int check_write(struct inode *inode)
+{
+    struct file_id id = {};
+    if (read_file_id(inode, &id) || !bpf_map_lookup_elem(&programs, &id))
+        return 0;
+    struct endpoint e = {};
+    __builtin_memcpy(&e.ip, &id, sizeof(e.ip));
+    return refuse(&e, WRITE);
+}
+
+// Every file that is opened comes here, so the two flags are first. One can empty a
+// file with O_TRUNC without opening it for writing.
+SEC("lsm/file_open")
+int BPF_PROG(mg_file_open, struct file *file, int ret)
+{
+    if (ret)
+        return ret;
+    if (!(BPF_CORE_READ(file, f_mode) & MG_FMODE_WRITE) &&
+        !(BPF_CORE_READ(file, f_flags) & MG_O_TRUNC))
+        return 0;
+    return check_write(BPF_CORE_READ(file, f_inode));
+}
+
+SEC("lsm/path_truncate")
+int BPF_PROG(mg_path_truncate, const struct path *path, int ret)
+{
+    if (ret)
+        return ret;
+    return check_write(BPF_CORE_READ(path, dentry, d_inode));
 }
 
 // These optional hooks have no socket destination. They are NOT loaded or

@@ -1,6 +1,6 @@
 # Stage 1: see what it does
 
-- **Status:** Proposed, 2027-01-01
+- **Status:** Approved, 2027-01-01
 - **Related specs:** [roadmap.md](roadmap.md), [identity-guard.md](identity-guard.md)
 
 ## 1. Goal

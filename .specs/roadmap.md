@@ -1,7 +1,7 @@
 # Roadmap
 
-- **Status:** Approved, 2027-01-01. Everything in the four stages goes into one release, 0.1.0. Each stage gets a specification of its own, which is approved before it is built
-- **Related specs:** [identity-guard.md](identity-guard.md), [visibility.md](visibility.md), [destinations.md](destinations.md)
+- **Status:** Approved, 2027-01-01. Everything in the stages goes into one release, 0.1.0. Each stage gets a specification of its own, which is approved before it is built
+- **Related specs:** [identity-guard.md](identity-guard.md), [visibility.md](visibility.md), [destinations.md](destinations.md), [udp.md](udp.md)
 
 | Stage | Goal | What is in it |
 | --- | --- | --- |
@@ -10,7 +10,11 @@
 | 3 | No gaps | The policy stays in the kernel when the service stops, fails or starts again. A change goes into force without a gap. It is there before the network is, at boot. `policy show` and `policy remove` |
 | 4 | More systems, and an easier setup | Ubuntu 26.04, Enterprise Linux 9 and 10 and arm64 in the lab. Programs that load shared libraries are refused, unless the configuration allows it. A module of sidera's library that installs it, seals the programs and writes the configuration |
 | 5 | Release 0.1.0 | The whole in a real lab, as below, and then the release |
-| Later | | UDP, metrics for Prometheus |
+| Later | | UDP, and destinations that are open to everyone, for the clouds that have DNS and time at the address of the metadata service ([udp.md](udp.md)); metrics for Prometheus |
+
+## What it is for
+
+First of all an OpenStack: on each virtual machine the metadata service is closed to everyone, `root` included, except to a few programs that have a reason to ask, such as the agent plugin of SPIRE with its own user. More general features are welcome where they cost little, and do not come before this.
 
 ## Why in this order
 

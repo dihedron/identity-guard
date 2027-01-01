@@ -7,6 +7,10 @@
 
 A cloud machine finds its configuration, and often credentials, at a fixed address: `169.254.169.254`. Every process on the machine can ask there. identity-guard lets in only the processes of chosen users that run chosen programs.
 
+It is made for OpenStack first: there the agent plugin of SPIRE reads the token that proves which machine it is from the metadata service, and no other program should be able to. The same works for any other address that only a few programs may reach.
+
+All addresses that the configuration does not name stay as they are. It is not a firewall that closes everything by default.
+
 The kernel decides, in LSM hooks that eBPF programs attach to. There is no proxy, no redirection and no look at the content: an allowed program talks to the real service, and a refused one gets `EPERM`.
 
 Not here: a general firewall, rules about HTTP methods or paths, and protection against an administrator of the machine.

@@ -103,7 +103,7 @@ ip -6 route get fd00:ec2::254
 
 [IMPORTANT]
 ====
-Google Cloud and Oracle Cloud have their DNS server at the address of the metadata service. DNS needs UDP, and grants are for TCP only. So enforcing the policy for this address stops the machine from looking up names, unless it asks another DNS server. Look at `resolvectl status` or `/etc/resolv.conf` first. `mode: observe` shows such refusals with the reason `not TCP`.
+Google Cloud and Oracle Cloud have their DNS server and their time server at the address of the metadata service. Both need UDP, and grants are for TCP only. So enforcing the policy for this address stops the machine from looking up names and from setting its clock, unless it asks other servers. Look at `resolvectl status` or `/etc/resolv.conf`, and at `chronyc sources`, first. `mode: observe` shows such refusals with the reason `not TCP`.
 ====
 
 === The policy

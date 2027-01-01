@@ -47,10 +47,19 @@ fault() {
 	update | sums) on "$1" /usr/local/bin/night-update "$2" ;;
 	soft | hard)
 		before=$(on "$1" cat /proc/sys/kernel/random/boot_id)
-		cloud 'openstack server reboot "--$2" --wait "identity-guard-$1" >/dev/null' "$1" "$2"
 		# shellcheck disable=SC2329 # until_ok calls it
 		again() { local now && now=$(on "$1" cat /proc/sys/kernel/random/boot_id) && [[ "$now" != "$before" ]]; }
-		until_ok 400 again "$1" || return 1
+		restart() { cloud 'openstack server reboot "--$2" --wait "identity-guard-$1" >/dev/null' "$1" "$2"; }
+		restart "$1" "$2"
+		if ! until_ok 200 again "$1"; then
+			# Nova gives up if its own parts do not answer in time: then the guest still
+			# runs as before, and this is no failure of the guest
+			if [[ "$(on "$1" cat /proc/sys/kernel/random/boot_id)" == "$before" ]]; then
+				echo "$EPOCHSECONDS $1 $2: Nova did not restart it" | tee -a "$log/repeated"
+				restart "$1" "$2"
+			fi
+			until_ok 400 again "$1" || return 1
+		fi
 		on "$1" cloud-init status --wait >/dev/null || true
 		;;
 	esac

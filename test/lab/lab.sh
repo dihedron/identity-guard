@@ -5,8 +5,9 @@
 #   test/lab/lab.sh [IMAGE...]      (default: Debian 13 and Ubuntu 24.04)
 #
 # Each image gets a machine, and they run side by side, with 2 GiB of memory each.
-# An image needs cloud-init, apt and GRUB. The listeners of the tests are on the loopback of the machine: no real metadata
-# service is asked. The logs are in build/lab.
+# An image needs cloud-init, apt and GRUB. The listeners of the tests are on addresses
+# of the machine itself: no real metadata service is asked. The logs are in build/lab,
+# and so is the coverage of the unit tests and the suites together.
 #
 # It takes the deb of amd64 from dist: "make lab" makes it first.
 #
@@ -40,6 +41,7 @@ try() {
 		return "$status"
 	fi
 	lxc exec "$2" -- bash /root/inside.sh
+	lxc file pull -q "$2/root/coverage.txt" "$work/$2.coverage"
 }
 
 vms=() pids=()
@@ -72,4 +74,15 @@ for i in "${!images[@]}"; do
 		failed=1
 	fi
 done
-exit "$failed"
+[[ "$failed" -eq 0 ]] || exit 1
+
+# the code that only root can try counts here, and not in CI
+go test ./... -coverpkg=./... -coverprofile="$work/unit.coverage" >/dev/null
+{
+	echo "mode: set"
+	for f in "$work/unit.coverage" "${vms[@]/#/$work/}"; do
+		[[ -f "$f" ]] || f="$f.coverage"
+		tail -n +2 "$f" | grep -v /test/lab/ # no part of the product
+	done
+} >"$work/coverage.txt"
+echo "coverage of the unit tests and the lab: $(go tool cover -func="$work/coverage.txt" | tail -n 1 | tr -s '\t ' ' ') ($work/coverage.txt)"

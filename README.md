@@ -5,12 +5,17 @@ Lets only chosen users, running chosen programs, reach the metadata service of a
 Every process on a cloud machine can ask `169.254.169.254` for its configuration, and often for credentials. With identity-guard the kernel answers "operation not permitted" to all of them, except to those that you name:
 
 ```yaml
+destinations:
+  metadata:
+    addresses: [169.254.169.254, "fd00:ec2::254"]
+    tcp: [80]
 executables:
   agent:
     path: /opt/metadata-clients/agent
     sha256: "<from sha256sum>"
 users:
-  root: [agent]
+  root:
+    agent: [metadata]
 ```
 
 Here only `root` reaches the service, and only with that very file. `root` with `curl` does not.
@@ -23,7 +28,7 @@ Not released yet: 0.1.0 comes when everything in the [roadmap](.specs/roadmap.md
 
 Known limits:
 
-- One IPv4 address, and TCP. If your cloud has the service at an IPv6 address too, close that one with a firewall.
+- Grants are for TCP only. Everything else to a protected address is refused, and that includes DNS: Google Cloud and Oracle Cloud have their DNS server at the address of the metadata service, so enforcing the policy there cuts it off. UDP is on the roadmap.
 - The policy is in force while the service runs: not before it starts, and not after it stops or fails.
 - It does not hold back an administrator of the machine, and it is not a firewall. The manual says what it does not cover.
 

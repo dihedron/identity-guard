@@ -13,7 +13,7 @@ Andrea Funtò
 
 It describes identity-guard version {revnumber}, built on {revdate}: https://github.com/dihedron/identity-guard[].
 
-A cloud machine finds its configuration, and often credentials, at the address `169.254.169.254`. Every process on the machine can ask there. identity-guard lets in only the processes of the users that you choose, running the programs that you choose.
+A cloud machine finds its configuration, and often credentials, at a fixed address, such as `169.254.169.254`. Every process on the machine can ask there. identity-guard lets in only the processes of the users that you choose, running the programs that you choose.
 
 * <<Setup>> takes you from a machine to a policy in force.
 * <<Operation>> is about changes, the log, and what to do when something is refused.
@@ -75,6 +75,37 @@ Take the sum that `sha256sum` prints, not the digest of `fsverity`. Symbolic lin
 
 Prefer programs that are linked statically. The libraries of the others are not verified.
 
+=== The addresses
+
+Protect every address at which the machine can ask: one that is not in the configuration stays open to everybody.
+
+.Where the large clouds have their services
+[cols="2,2,3",options="header"]
+|===
+| Cloud | IPv4 | IPv6
+
+| Amazon EC2 | `169.254.169.254` | `fd00:ec2::254`
+| Amazon ECS, credentials of a task | `169.254.170.2` |
+| Amazon EKS, Pod Identity | `169.254.170.23` | `fd00:ec2::23`
+| Google Cloud | `169.254.169.254` | `fd20:ce::254`
+| Microsoft Azure | `169.254.169.254` |
+| Oracle Cloud | `169.254.169.254` | `fd00:c1::a9fe:a9fe`
+| OpenStack | `169.254.169.254` | `fe80::a9fe:a9fe`
+|===
+
+Clouds change: look in the documentation of yours, too. The machine itself knows which way it would take to an address, and whether it has one at all:
+
+[source,bash]
+----
+ip route get 169.254.169.254
+ip -6 route get fd00:ec2::254
+----
+
+[IMPORTANT]
+====
+Google Cloud and Oracle Cloud have their DNS server at the address of the metadata service. DNS needs UDP, and grants are for TCP only. So enforcing the policy for this address stops the machine from looking up names, unless it asks another DNS server. Look at `resolvectl status` or `/etc/resolv.conf` first. `mode: observe` shows such refusals with the reason `not TCP`.
+====
+
 === The policy
 
 [source,bash]
@@ -88,15 +119,36 @@ sudo identity-guard config check
 [source,yaml]
 ----
 mode: observe
-target:
-  address: 169.254.169.254
-  port: 80
+destinations:
+  metadata:
+    addresses: [169.254.169.254, "fd00:ec2::254"]
+    tcp: [80]
+  containers:
+    addresses: [169.254.170.2]
+    tcp: [80]
 executables:
   agent:
     path: /opt/metadata-clients/agent
     sha256: "<64 digits from sha256sum>"
+  tool:
+    path: /opt/metadata-clients/tool
+    sha256: "<64 digits from sha256sum>"
 users:
-  root: [agent]
+  root:
+    agent: [metadata]
+    tool: [metadata, containers]
+  deploy:
+    tool: [containers]
+----
+
+`config check` prints what it means:
+
+----
+USER    PROGRAM                      DESTINATION  ADDRESSES                       TCP
+deploy  /opt/metadata-clients/tool   containers   169.254.170.2                   80
+root    /opt/metadata-clients/agent  metadata     169.254.169.254, fd00:ec2::254  80
+root    /opt/metadata-clients/tool   metadata     169.254.169.254, fd00:ec2::254  80
+root    /opt/metadata-clients/tool   containers   169.254.170.2                   80
 ----
 
 .The fields of the configuration
@@ -108,13 +160,13 @@ users:
 | `enforce`
 | `observe` refuses nothing and reports what it would refuse. See <<Watching first>>
 
-| `target.address`
-| `169.254.169.254`
-| The IPv4 address to protect
+| `destinations.NAME.addresses`
+|
+| Addresses to protect, of IPv4 or IPv6. No networks and no names. An IPv4 address covers its form in IPv6 (`::ffff:a.b.c.d`) as well, and a link-local one (`fe80::`) is protected on every interface: write it without `%eth0`
 
-| `target.port`
-| `80`
-| The TCP port for those who have a grant. The others at this address are closed to everybody. `0` opens all of them to those who have a grant
+| `destinations.NAME.tcp`
+|
+| The TCP ports for those who have a grant, or the word `any`. The other ports at these addresses are closed to everybody
 
 | `io_uring.mode`
 | `compatible`
@@ -124,12 +176,43 @@ users:
 |
 | A program: its `path` and its `sha256`
 
-| `users.NAME`
+| `users.NAME.PROGRAM`
 |
-| The programs with which this user may reach the address
+| The destinations that this user may reach with this program
 |===
 
-A field that the program does not know is an error, and so is a program that no user has.
+A destination that nobody has a grant for is closed to everybody. An address can be in several destinations, with other ports in each.
+
+A field or a name that the program does not know is an error, and so is a program that no user has. The most are 256 addresses, and 16384 grants, counted for each user, program, address and port.
+
+.From `target` to `destinations`
+[cols="1,1",options="header"]
+|===
+| Before | Now
+
+a|
+[source,yaml]
+----
+target:
+  address: 169.254.169.254
+  port: 80
+users:
+  root: [agent]
+----
+a|
+[source,yaml]
+----
+destinations:
+  metadata:
+    addresses: [169.254.169.254]
+    tcp: [80]
+users:
+  root:
+    agent: [metadata]
+----
+|===
+
+The port `0` is now `any`, and there is no address any more that is protected without being in the configuration.
 
 === The service
 
@@ -174,11 +257,11 @@ The configuration and the programs are read at the start, so every change needs 
 . Run `identity-guard config check`.
 . Run `systemctl restart identity-guard`.
 
-During the restart the address is open to everybody, for a moment.
+During the restart the addresses are open to everybody, for a moment.
 
 === When the service does not run
 
-The policy ends with the service. systemd starts the service again after a failure, and gives up after a few failures in a row, as when the configuration or a program is wrong: `config check` says why. If the address must stay closed at such times too, close it with a firewall rule as well.
+The policy ends with the service. systemd starts the service again after a failure, and gives up after a few failures in a row, as when the configuration or a program is wrong: `config check` says why. If the addresses must stay closed at such times too, close them with a firewall rule as well.
 
 === When a program is refused
 
@@ -188,9 +271,9 @@ It gets the error `EPERM`, "Operation not permitted", and the log has a line wit
 level=WARN msg=refused user=www-data uid=33 program=/usr/bin/curl pid=4211 target=169.254.169.254:80 reason="no grant" count=1
 ----
 
-`no grant`:: This user may not use this program here. If you think that it may: a copy is another file, and so is the version that an update installed after the start. If the program starts another one that makes the connection, that one needs the grant.
-`port`:: Another port than the one in the configuration.
-`not TCP`:: Nobody may reach the address with another protocol.
+`no grant`:: This user may not reach this address with this program. If you think that it may: a copy is another file, and so is the version that an update installed after the start. If the program starts another one that makes the connection, that one needs the grant.
+`port`:: This user may reach the address with this program, but at another port.
+`not TCP`:: Nobody may reach a protected address with another protocol. Names that can no longer be looked up are a sign of it: see <<The addresses>>.
 `real and effective user differ`:: Both have to be the user in the configuration.
 `not known`:: The kernel could not tell who asks, or for what.
 
@@ -206,7 +289,7 @@ A program that is refused again and again cannot fill the log: there are at most
 
 === io_uring
 
-Programs can hand their input and output to the kernel with io_uring. The checks apply there too. Two features of io_uring let the kernel work on behalf of a program in another way: a thread of the kernel that polls for work (SQPOLL), and credentials that a program registered earlier. The mode says what happens to them, on the whole machine and not only for the protected address:
+Programs can hand their input and output to the kernel with io_uring. The checks apply there too. Two features of io_uring let the kernel work on behalf of a program in another way: a thread of the kernel that polls for work (SQPOLL), and credentials that a program registered earlier. The mode says what happens to them, on the whole machine and not only for the protected addresses:
 
 `compatible`:: Nothing. This is the default.
 `audit`:: Their use is reported in the log.
@@ -216,7 +299,7 @@ Programs can hand their input and output to the kernel with io_uring. The checks
 
 === The command line
 
-`identity-guard config check [-c FILE]`:: Checks the configuration, the users and the programs, and loads nothing. Needs root.
+`identity-guard config check [-c FILE]`:: Checks the configuration, the users and the programs, prints who may reach what, and loads nothing. Needs root.
 `identity-guard service start [-c FILE]`:: Puts the policy in force until `SIGINT` or `SIGTERM`. This is what the unit of systemd runs.
 `identity-guard version [-v] [-u]`:: Prints the version. `-v` adds the build, and `-u` asks GitHub for a newer release.
 
@@ -228,14 +311,14 @@ The exit status is 0 for success, 1 for a failure and 3 for a wrong command line
 
 The *loader* is a program in Go. It reads the configuration, verifies the programs, loads the policy into the kernel and then waits. It never sees a connection.
 
-The *policy* is a set of small eBPF programs in C, attached to the security hooks of the kernel, where SELinux and AppArmor have theirs. It makes each decision, and it has two tables to do so: the address and port, and the grants. Both are frozen before the policy is attached. It is compiled into the program, so that the two always fit together. Two more tables hold what was refused, for the log; the decision does not depend on them.
+The *policy* is a set of small eBPF programs in C, attached to the security hooks of the kernel, where SELinux and AppArmor have theirs. It makes each decision, and it has two tables to do so: the protected addresses, and the grants. Both are frozen before the policy is attached. It is compiled into the program, so that the two always fit together. Two more tables hold what was refused, for the log; the decision does not depend on them.
 
 === A decision
 
-. Is this a socket, and is its peer, or the address that is asked for, the protected one? If not, the policy has nothing to say.
-. Is it TCP, and the port of the configuration? If not, refused.
+. Is this a socket, and is its peer, or the address that is asked for, a protected one? If not, the policy has nothing to say. Nearly all traffic ends here, before anybody asks who acts.
+. Is it TCP? If not, refused.
 . Are the real and the effective user the same?
-. Is there a grant for this user and the file that this process runs? The file is known by its device and its inode.
+. Is there a grant for this user, the file that this process runs, this address and this port? The file is known by its device and its inode.
 
 If the kernel cannot tell one of these, the answer is no. If another security module said no before, that stands.
 
@@ -261,7 +344,8 @@ The sum in the configuration is compared once, at the start. fs-verity then guar
 
 * *An administrator of the machine.* Who can load eBPF programs or change the network can take the policy away.
 * *What a program with a grant does.* If it can be made to run the code or pass on the answers of somebody else, the grant works for them too. Keep such programs small, and never give a grant to a shell.
-* *Other ways to the service:* another address, a relay on another machine, or packets that a privileged process makes itself.
+* *Other ways to the service:* an address that is not in the configuration, a relay on another machine, a gateway that translates an address of its own into that of the service (as NAT64 does), or packets that a privileged process makes itself.
+* *A service on the machine itself.* If a protected address belongs to the machine, as with an agent that gives credentials to containers, a program on the same machine may use this address for its own end of the connection, too. Then the service needs a grant to answer, with `any` port. Connections from containers with a network of their own are not concerned.
 * *Every path through the kernel.* The policy covers the hooks above, which the tests try on real kernels. Parts of the kernel that do not ask these hooks are not covered.
 * *Connections that are already open* are not closed. They are of no more use to a process without a grant.
 

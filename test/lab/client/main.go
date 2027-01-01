@@ -8,11 +8,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -27,7 +30,14 @@ func main() {
 	expectDeny := flag.Bool("expect-deny", false, "require the child to be denied")
 	childUID := flag.Int("child-uid", -1, "optional child UID")
 	childGID := flag.Int("child-gid", -1, "optional child GID")
+	measure := flag.Bool("measure", false, "print the nanoseconds that a connection takes, to a listener of its own")
 	flag.Parse()
+	if *measure {
+		if err := measureConnections(); err != nil {
+			fail(err, 5)
+		}
+		return
+	}
 	if *child != "" {
 		if err := consume(*child, *expectDeny); err != nil {
 			fail(err, 5)
@@ -36,7 +46,7 @@ func main() {
 		return
 	}
 	ep, err := netip.ParseAddrPort(*address)
-	if err != nil || ep.Port() == 0 || ep.Addr().Zone() != "" {
+	if err != nil || ep.Port() == 0 {
 		fail(fmt.Errorf("invalid endpoint"), 2)
 	}
 	f, err := dial(ep, *fastOpen)
@@ -74,7 +84,15 @@ func dial(ep netip.AddrPort, fastOpen bool) (_ *os.File, retErr error) {
 		sa = &unix.SockaddrInet4{Port: int(ep.Port()), Addr: ep.Addr().As4()}
 	} else {
 		family = unix.AF_INET6
-		sa = &unix.SockaddrInet6{Port: int(ep.Port()), Addr: ep.Addr().As16()}
+		to := &unix.SockaddrInet6{Port: int(ep.Port()), Addr: ep.Addr().As16()}
+		if zone := ep.Addr().Zone(); zone != "" {
+			link, err := net.InterfaceByName(zone)
+			if err != nil {
+				return nil, err
+			}
+			to.ZoneId = uint32(link.Index) //nolint:gosec // the kernel has 32 bits
+		}
+		sa = to
 	}
 	fd, err := unix.Socket(family, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, unix.IPPROTO_TCP)
 	if err != nil {
@@ -121,10 +139,53 @@ func dial(ep netip.AddrPort, fastOpen bool) (_ *os.File, retErr error) {
 	case *unix.SockaddrInet6:
 		actual = netip.AddrPortFrom(netip.AddrFrom16(p.Addr), uint16(p.Port))
 	}
-	if actual != ep {
+	if actual != netip.AddrPortFrom(ep.Addr().WithZone(""), ep.Port()) {
 		return nil, fmt.Errorf("peer %s differs from requested %s", actual, ep)
 	}
 	return os.NewFile(uintptr(fd), "protected-tcp"), nil
+}
+
+// measureConnections prints the median of many rounds, each of which connects,
+// sends a byte, gets it back and closes.
+func measureConnections() error {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = l.Close() }()
+	go func() {
+		b := make([]byte, 1)
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			if _, err := c.Read(b); err == nil {
+				_, _ = c.Write(b)
+			}
+			_ = c.Close()
+		}
+	}()
+	b := []byte("m")
+	took := make([]time.Duration, 5000)
+	for i := range took {
+		start := time.Now()
+		c, err := net.Dial("tcp4", l.Addr().String())
+		if err != nil {
+			return err
+		}
+		if _, err := c.Write(b); err != nil {
+			return err
+		}
+		if _, err := c.Read(b); err != nil {
+			return err
+		}
+		_ = c.Close()
+		took[i] = time.Since(start)
+	}
+	slices.Sort(took)
+	fmt.Println(took[len(took)/2].Nanoseconds())
+	return nil
 }
 
 func ready(fd int, events int16) error {

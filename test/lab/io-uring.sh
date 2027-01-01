@@ -27,39 +27,19 @@ for name in b unlisted; do install -m 0755 "$dir/a" "$dir/$name"; done
 for name in a b unlisted; do fsverity enable "$dir/$name"; done
 hash="$(sha256sum "$dir/a" | cut -d' ' -f1)"
 cat > "$dir/base.yaml" <<YAML
-target: {address: 127.0.0.2, port: 18080}
+destinations: {echo: {addresses: [127.0.0.2, "fd00:6967::2"], tcp: [18080]}}
 executables:
   a: {path: "$dir/a", sha256: "$hash"}
   b: {path: "$dir/b", sha256: "$hash"}
 users:
-  root: [a, b]
-  nobody: [b]
+  root: {a: [echo], b: [echo]}
+  nobody: {b: [echo]}
 YAML
 for mode in audit strict; do
   { cat "$dir/base.yaml"; echo "io_uring: {mode: $mode}"; } > "$dir/$mode.yaml"
 done
 
-python3 -u - <<'PY' &
-import socketserver, threading
-class Echo(socketserver.BaseRequestHandler):
-    def handle(self):
-        try:
-            self.request.sendall(b'g')
-            while True:
-                data = self.request.recv(4096)
-                if not data:
-                    return
-                self.request.sendall(data)
-        except OSError:
-            pass
-class S(socketserver.ThreadingTCPServer):
-    daemon_threads = True
-    allow_reuse_address = True
-for ip in ('127.0.0.1', '127.0.0.2'):
-    srv = S((ip, 18080), Echo)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-threading.Event().wait()
-PY
+python3 -u test/lab/listen.py &
 mock_pid=$!
 # A baseline failure is not evidence that the guard works.
 timeout 10 "$dir/unlisted" normal
@@ -70,9 +50,11 @@ for _ in $(seq 1 50); do
   if timeout 10 "$dir/unlisted" network 127.0.0.2 >/dev/null 2>&1; then break; fi
   sleep .1
 done
-timeout 10 "$dir/unlisted" network 127.0.0.2
-timeout 10 "$dir/unlisted" async-fixed 127.0.0.2
-timeout 10 "$dir/unlisted" handoff 127.0.0.2 "$dir/unlisted"
+for address in 127.0.0.2 fd00:6967::2; do
+  timeout 10 "$dir/unlisted" network "$address"
+  timeout 10 "$dir/unlisted" async-fixed "$address"
+  timeout 10 "$dir/unlisted" handoff "$address" "$dir/unlisted"
+done
 have_sqpoll=0
 if timeout 10 "$dir/unlisted" sqpoll; then
   have_sqpoll=1
@@ -103,14 +85,18 @@ deny() {
   echo "DENY $*"
 }
 network_matrix() {
-  allow "$dir/a" network 127.0.0.2
-  allow "$dir/a" async-fixed 127.0.0.2
-  allow runuser -u nobody -- "$dir/b" async-fixed 127.0.0.2
-  deny runuser -u nobody -- "$dir/a" network 127.0.0.2
-  deny "$dir/unlisted" async-fixed 127.0.0.2
+  local address
+  for address in 127.0.0.2 fd00:6967::2; do
+    allow "$dir/a" network "$address"
+    allow "$dir/a" async-fixed "$address"
+    allow runuser -u nobody -- "$dir/b" async-fixed "$address"
+    deny runuser -u nobody -- "$dir/a" network "$address"
+    deny "$dir/unlisted" async-fixed "$address"
+    allow "$dir/a" handoff "$address" "$dir/b"
+    deny "$dir/a" handoff "$address" "$dir/unlisted"
+  done
   allow "$dir/unlisted" async-fixed 127.0.0.1
-  allow "$dir/a" handoff 127.0.0.2 "$dir/b"
-  deny "$dir/a" handoff 127.0.0.2 "$dir/unlisted"
+  allow "$dir/unlisted" async-fixed ::1
 }
 
 # Omitting io_uring entirely is compatible mode.

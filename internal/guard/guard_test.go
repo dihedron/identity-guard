@@ -6,23 +6,40 @@ import (
 	"bytes"
 	"encoding/binary"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"strings"
 	"testing"
 
 	"github.com/cilium/ebpf"
 	"github.com/dihedron/identity-guard/internal/config"
+	"github.com/dihedron/identity-guard/internal/identity"
 )
 
 func TestMapABI(t *testing.T) {
-	if binary.Size(Key{}) != 16 || binary.Size(policy{}) != 12 || binary.Size(refusalKey{}) != 32 || binary.Size(refusal{}) != 88 {
-		t.Fatal("Go structs no longer match C map layouts")
+	for name, c := range map[string]struct {
+		value any
+		want  int
+	}{"grant": {Key{}, 40}, "policy": {policy{}, 4}, "refusal_key": {refusalKey{}, 48}, "refusal": {refusal{}, 88}} {
+		if got := binary.Size(c.value); got != c.want {
+			t.Errorf("%s has %d bytes, and %d in C", name, got, c.want)
+		}
 	}
-	got := networkWord(netip.MustParseAddr("169.254.169.254"))
-	var raw [4]byte
-	binary.NativeEndian.PutUint32(raw[:], got)
-	if raw != [4]byte{169, 254, 169, 254} {
-		t.Fatalf("incorrect IPv4 bytes: %v", raw)
+}
+
+func TestKeys(t *testing.T) {
+	v4, v6 := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("fd00::1")
+	got := keys([]config.Rule{
+		{UID: 7, Program: "a", Address: v4, Port: 80},
+		{UID: 7, Program: "a", Address: v4, Port: 81},
+		{UID: 7, Program: "a", Address: v6},
+	}, map[string]identity.FileID{"a": {Ino: 5, Dev: 3}})
+	k := Key{Ino: 5, Dev: 3, UID: 7, Address: [16]byte{10: 0xff, 11: 0xff, 12: 192, 14: 2, 15: 1}}
+	at80, at81, any6 := k, k, k
+	at80.Port, at81.Port, any6.Address = 80, 81, v6.As16()
+	want := map[Key]uint8{k: somePorts, at80: granted, at81: granted, any6: granted}
+	if !maps.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }
 
@@ -37,11 +54,12 @@ func TestObjectABI(t *testing.T) {
 		key, value, max uint32
 		typ             ebpf.MapType
 	}{
-		"settings":       {4, 12, 1, ebpf.Array},
-		"refusals":       {32, 88, 4096, ebpf.LRUHash},
+		"settings":       {4, 4, 1, ebpf.Array},
+		"protected":      {16, 1, config.MaxAddresses, ebpf.Hash},
+		"refusals":       {48, 88, 4096, ebpf.LRUHash},
 		"refused":        {4, 8, 1, ebpf.Array},
 		"refusal_events": {0, 0, 65536, ebpf.RingBuf},
-		"allowed":        {16, 1, config.MaxRules, ebpf.Hash},
+		"allowed":        {40, 1, 2 * config.MaxGrants, ebpf.Hash},
 		"uring_mode":     {4, 4, 1, ebpf.Array},
 		"uring_stats":    {4, 8, 3, ebpf.Array},
 		"uring_events":   {0, 0, 65536, ebpf.RingBuf},
@@ -51,8 +69,8 @@ func TestObjectABI(t *testing.T) {
 			t.Fatalf("unexpected map %s: %+v", name, m)
 		}
 	}
-	if len(spec.Programs) != 7 || len(spec.Maps) != 8 {
-		t.Fatalf("expected seven LSM programs and eight maps; got %d programs, %d maps", len(spec.Programs), len(spec.Maps))
+	if len(spec.Programs) != 7 || len(spec.Maps) != 9 {
+		t.Fatalf("expected seven LSM programs and nine maps; got %d programs, %d maps", len(spec.Programs), len(spec.Maps))
 	}
 	for name, attach := range map[string]ebpf.AttachType{
 		"mg_connect":         ebpf.AttachLSMMac,
@@ -75,9 +93,9 @@ func TestObjectABI(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", mode, err)
 		}
-		wantPrograms, wantMaps := 7, 8
+		wantPrograms, wantMaps := 7, 9
 		if mode == config.UringCompatible {
-			wantPrograms, wantMaps = 5, 5
+			wantPrograms, wantMaps = 5, 6
 			for _, name := range uringPrograms {
 				if cloned.Programs[name] != nil {
 					t.Fatal("compatible retained optional program")

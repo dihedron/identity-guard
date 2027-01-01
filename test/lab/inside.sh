@@ -24,8 +24,13 @@ mkdir -p /opt/go /root/source
 tar -C /opt/go -xf /root/go.tar
 tar -C /root/source -xf /root/source.tar
 cd /root/source
-CGO_ENABLED=0 go build -buildvcs=false -trimpath -o build/identity-guard ./cmd/identity-guard
+# the suites also say which of the code they reach; the deb is built as for a release
+CGO_ENABLED=0 go build -buildvcs=false -cover -coverpkg=./... -o build/identity-guard ./cmd/identity-guard
+export GOCOVERDIR=/root/coverage
+mkdir -p "$GOCOVERDIR"
+bash test/lab/addresses.sh
 for suite in tcp io-uring visibility package; do
 	timeout 300 bash "test/lab/$suite.sh" >"/root/$suite.log" 2>&1 || { tail -n 30 "/root/$suite.log"; echo "$suite: failed"; exit 1; }
 	tail -n 1 "/root/$suite.log"
 done
+go tool covdata textfmt -i="$GOCOVERDIR" -o /root/coverage.txt

@@ -1,127 +1,210 @@
 package config
 
 import (
+	"bytes"
+	_ "embed"
 	"fmt"
 	"os/user"
+	"slices"
 	"strings"
 	"testing"
 )
 
+//go:embed testdata/policy.yaml
+var policy string
+
+//go:embed testdata/table.txt
+var table string
+
+//go:embed testdata/old.yaml
+var old string
+
 const digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-func yamlPolicy() string {
-	return fmt.Sprintf(`
-executables:
-  a: {path: /opt/clients/a, sha256: "%s"}
-  b: {path: /opt/clients/b, sha256: "%s"}
-  c: {path: /opt/clients/c, sha256: "%s"}
-users:
-  root: [a, b, c]
-  developer: [c]
-  admin: [b, c]
-`, digest, digest, digest)
-}
-
-func TestUserMatrixAndDefaults(t *testing.T) {
-	c, err := Parse(strings.NewReader(yamlPolicy()))
+func parse(t *testing.T, text string) Config {
+	t.Helper()
+	c, err := Parse(strings.NewReader(text))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.TargetAddr().String() != "169.254.169.254:80" || c.IOUring.Mode != UringCompatible {
-		t.Fatal("wrong defaults")
+	return c
+}
+
+// change replaces a text that has to be in the policy.
+func change(t *testing.T, from, to string) string {
+	t.Helper()
+	if !strings.Contains(policy, from) {
+		t.Fatalf("%q is not in the policy", from)
+	}
+	return strings.Replace(policy, from, to, 1)
+}
+
+func TestResolveWritesOutTheGrants(t *testing.T) {
+	c := parse(t, policy)
+	if c.Mode != Enforce || c.IOUring.Mode != UringCompatible {
+		t.Error("wrong defaults")
 	}
 	rules, err := c.resolve(func(name string) (*user.User, error) {
-		uids := map[string]string{"root": "0", "developer": "1000", "admin": "1001"}
-		return &user.User{Username: name, Uid: uids[name]}, nil
+		return &user.User{Uid: map[string]string{"root": "0", "developer": "1000"}[name]}, nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := map[uint32]map[string]bool{}
+	var got []string
 	for _, r := range rules {
-		if got[r.UID] == nil {
-			got[r.UID] = map[string]bool{}
-		}
-		got[r.UID][r.ID] = true
+		got = append(got, fmt.Sprintf("%d %s %s %d", r.UID, r.Program, r.Address, r.Port))
 	}
-	expected := map[uint32][]string{0: {"a", "b", "c"}, 1000: {"c"}, 1001: {"b", "c"}}
-	for uid, allowed := range expected {
-		if len(got[uid]) != len(allowed) {
-			t.Fatalf("UID %d unexpected rules: %v", uid, got[uid])
-		}
-		for _, id := range allowed {
-			if !got[uid][id] {
-				t.Fatalf("UID %d missing %q", uid, id)
-			}
-		}
+	slices.Sort(got)
+	want := []string{
+		"0 a 169.254.169.254 80", "0 a fd00:ec2::254 80", "0 a fe80::a9fe:a9fe 80",
+		"0 b 169.254.169.254 80", "0 b 169.254.170.2 80", "0 b 169.254.170.2 8080", "0 b fd00:ec2::254 80", "0 b fe80::a9fe:a9fe 80",
+		"1000 b 169.254.170.2 80", "1000 b 169.254.170.2 8080",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+	if got := fmt.Sprint(c.Addresses()); got != "[169.254.169.254 169.254.170.2 192.0.2.1 fd00:ec2::254 fe80::a9fe:a9fe]" {
+		t.Errorf("protected: %s", got)
+	}
+	if got := c.Closed(); !slices.Equal(got, []string{"closed"}) {
+		t.Errorf("closed: %q", got)
+	}
+	if got := writeOut(0, "a", c.Destinations["closed"]); len(got) != 1 || got[0].Port != 0 {
+		t.Errorf("any port: %v", got)
 	}
 }
 
-func TestInvalidConfig(t *testing.T) {
-	base := yamlPolicy()
-	cases := map[string]string{
-		"unknown target":     base + "\ntarget: {adress: 192.0.2.1}\n",
-		"wrong digest":       strings.Replace(base, digest, "bad", 1),
-		"relative path":      strings.Replace(base, "/opt/clients/a", "a", 1),
-		"missing grant":      strings.Replace(base, "developer: [c]", "developer: [x]", 1),
-		"duplicate grant":    strings.Replace(base, "developer: [c]", "developer: [c, c]", 1),
-		"duplicate path":     strings.Replace(base, "/opt/clients/b", "/opt/clients/a", 1),
-		"ipv6":               base + "\ntarget: {address: '::ffff:169.254.169.254'}\n",
-		"obsolete proxy":     base + "\nproxy: {port: 18081}\n",
-		"multicast":          base + "\ntarget: {address: 224.0.0.1}\n",
-		"bad port":           base + "\ntarget: {port: 65536}\n",
-		"extra document":     base + "\n---\n{}\n",
-		"duplicate yaml key": base + "\nusers: {}\n",
+func TestTable(t *testing.T) {
+	var out bytes.Buffer
+	if err := parse(t, policy).Table(&out); err != nil || out.String() != table {
+		t.Errorf("%v, got\n%swant\n%s", err, &out, table)
 	}
-	for name, input := range cases {
+}
+
+// TestInvalid has a change of the policy for each error, and a part of its text.
+func TestInvalid(t *testing.T) {
+	for name, c := range map[string]struct{ from, to, want string }{
+		"field":                {"tcp: any", "tcp: any\n    udp: [53]", "udp"},
+		"digest":               {digest, "bad", "64 hex"},
+		"relative path":        {"/opt/clients/a", "a", "absolute"},
+		"same path":            {"/opt/clients/b", "/opt/clients/a", "same path"},
+		"unknown program":      {"    a: [metadata]", "    x: [metadata]", `unknown executable "x"`},
+		"unused program":       {"    a: [metadata]\n", "", `"a" is not assigned`},
+		"unknown destination":  {"a: [metadata]", "a: [matadata]", `unknown destination "matadata"`},
+		"destination twice":    {"a: [metadata]", "a: [metadata, metadata]", "twice"},
+		"no destination":       {"a: [metadata]", "a: []", "at least one destination"},
+		"user without program": {"\n    b: [containers]\n", " {}\n", "at least one program"},
+		"list of programs":     {"\n    b: [containers]\n", " [b]\n", "line 18: a user has programs"},
+		"user twice":           {"  developer:", "  root:", "already defined"},
+		"name":                 {"192.0.2.1", "example.org", "not an IP address"},
+		"network":              {"192.0.2.1", "192.0.2.0/24", "not an IP address"},
+		"zone":                 {"fe80::a9fe:a9fe", "fe80::a9fe:a9fe%eth0", "without %eth0"},
+		"mapped":               {"fd00:ec2::254", "::ffff:192.0.2.9", "write 192.0.2.9"},
+		"multicast":            {"192.0.2.1", "224.0.0.1", "one machine"},
+		"broadcast":            {"192.0.2.1", "255.255.255.255", "one machine"},
+		"unspecified":          {"fd00:ec2::254", "::", "one machine"},
+		"no address":           {"[192.0.2.1]", "[]", "needs a name, addresses"},
+		"no port":              {"tcp: any", "tcp: []", "needs a name, addresses"},
+		"port 0":               {"tcp: [80]", "tcp: [0]", "tcp: any"},
+		"port too large":       {"tcp: [80]", "tcp: [65536]", "65536"},
+		"port as a word":       {"tcp: any", "tcp: all", "the word any"},
+		"port twice":           {"tcp: [80]", "tcp: [80, 80]", "port 80"},
+		"address twice":        {"192.0.2.1", "192.0.2.1, 192.0.2.1", "any port"},
+		"any beside a port":    {"169.254.170.2", "192.0.2.1", "any port"},
+		"any after a port":     {"192.0.2.1", "192.0.2.7, 192.0.2.1]\n    tcp: any\n  zero:\n    addresses: [192.0.2.1", "any port"},
+		"any last":             {"closed:", "zero:", ""},
+		"extra document":       {"users:", "---\nusers:", "exactly one YAML document"},
+	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := Parse(strings.NewReader(input)); err == nil {
-				t.Fatal("invalid configuration accepted")
+			_, err := Parse(strings.NewReader(change(t, c.from, c.to)))
+			if c.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("got %v, want %q", err, c.want)
 			}
 		})
 	}
-}
-
-func TestResolveFailsClosed(t *testing.T) {
-	c, err := Parse(strings.NewReader(yamlPolicy()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	fns := []func(string) (*user.User, error){
-		func(string) (*user.User, error) { return nil, fmt.Errorf("unknown account") },
-		func(string) (*user.User, error) { return &user.User{Uid: "not-an-id"}, nil },
-		func(string) (*user.User, error) { return &user.User{Uid: "1"}, nil },
-	}
-	for i, lookup := range fns {
-		if _, err := c.resolve(lookup); err == nil {
-			t.Fatalf("case %d accepted", i)
+	for _, text := range []string{"", policy + "\n---\n{}\n", policy + "\nproxy: {port: 18081}\n", "a: [", "mode: observe\n"} {
+		if _, err := Parse(strings.NewReader(text)); err == nil {
+			t.Errorf("accepted: %q", text)
 		}
 	}
 }
 
-func TestAllPortsAndLoopback(t *testing.T) {
-	c, err := Parse(strings.NewReader(yamlPolicy() + "\ntarget: {address: 127.0.0.1, port: 0}\n"))
-	if err != nil {
-		t.Fatal(err)
+// An address can have a place in two destinations, if the ports are others.
+func TestOneAddressInTwoDestinations(t *testing.T) {
+	c := parse(t, change(t, "[192.0.2.1]\n    tcp: any", "[169.254.170.2]\n    tcp: [443]"))
+	if len(c.Addresses()) != 4 {
+		t.Errorf("protected: %v", c.Addresses())
 	}
-	if c.Target.Port != 0 || c.TargetDescription() != "127.0.0.1 (all TCP ports)" {
-		t.Fatalf("unexpected all-ports policy: %+v", c.Target)
+	_, err := Parse(strings.NewReader(change(t, "192.0.2.1", "169.254.170.2")))
+	if err == nil || !strings.Contains(err.Error(), "any port") {
+		t.Errorf("any port beside others: %v", err)
+	}
+}
+
+func TestOldConfiguration(t *testing.T) {
+	for _, text := range []string{old, "target: {adress: x}\n" + policy, "target:\n" + policy} {
+		if _, err := Parse(strings.NewReader(text)); err == nil || !strings.Contains(err.Error(), "line 1: target is now destinations") {
+			t.Errorf("got %v", err)
+		}
+	}
+}
+
+func TestLimits(t *testing.T) {
+	list := func(n int, format string) string {
+		var out []string
+		for i := range n {
+			out = append(out, fmt.Sprintf(format, (i+1)/256, (i+1)%256))
+		}
+		return strings.Join(out, ", ")
+	}
+	// the policy has four more
+	parse(t, change(t, "192.0.2.1", list(MaxAddresses-4, "10.0.%d.%d")))
+	_, err := Parse(strings.NewReader(change(t, "192.0.2.1", list(MaxAddresses-3, "10.0.%d.%d"))))
+	if err == nil || !strings.Contains(err.Error(), "257 addresses") {
+		t.Errorf("got %v", err)
+	}
+	var ports []string
+	for i := range MaxGrants / 2 {
+		ports = append(ports, fmt.Sprint(i+1))
+	}
+	_, err = Parse(strings.NewReader(change(t, "[80, 8080]", "["+strings.Join(ports, ",")+"]")))
+	if err == nil || !strings.Contains(err.Error(), "the most are 16384") {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestResolveFails(t *testing.T) {
+	c := parse(t, policy)
+	for i, lookup := range []func(string) (*user.User, error){
+		func(string) (*user.User, error) { return nil, fmt.Errorf("unknown account") },
+		func(string) (*user.User, error) { return &user.User{Uid: "not-an-id"}, nil },
+		func(string) (*user.User, error) { return &user.User{Uid: "4294967295"}, nil },
+		func(string) (*user.User, error) { return &user.User{Uid: "1"}, nil }, // two with one number
+	} {
+		if _, err := c.resolve(lookup); err == nil {
+			t.Errorf("case %d accepted", i)
+		}
 	}
 }
 
 func TestUringModes(t *testing.T) {
 	for _, mode := range []UringMode{UringCompatible, UringAudit, UringStrict} {
-		c, err := Parse(strings.NewReader(yamlPolicy() + "\nio_uring: {mode: " + string(mode) + "}\n"))
-		if err != nil || c.IOUring.Mode != mode {
-			t.Fatalf("mode %q: got %q, err=%v", mode, c.IOUring.Mode, err)
+		if c := parse(t, policy+"\nio_uring: {mode: "+string(mode)+"}\n"); c.IOUring.Mode != mode {
+			t.Errorf("mode %q: got %q", mode, c.IOUring.Mode)
 		}
 	}
 	for _, override := range []string{
 		"io_uring: {mode: unknown}", "io_uring: {mode: ''}",
 		"io_uring: {mdoe: strict}", "io_uring: strict",
 	} {
-		if _, err := Parse(strings.NewReader(yamlPolicy() + "\n" + override + "\n")); err == nil {
-			t.Fatalf("invalid io_uring config accepted: %s", override)
+		if _, err := Parse(strings.NewReader(policy + "\n" + override + "\n")); err == nil {
+			t.Errorf("invalid io_uring config accepted: %s", override)
 		}
 	}
 }
@@ -129,12 +212,12 @@ func TestUringModes(t *testing.T) {
 func TestModes(t *testing.T) {
 	for text, want := range map[string]Mode{"": Enforce, "mode: enforce": Enforce, "mode: observe": Observe,
 		"mode: observe\nio_uring: {mode: audit}": Observe} {
-		if c, err := Parse(strings.NewReader(yamlPolicy() + "\n" + text + "\n")); err != nil || c.Mode != want {
-			t.Errorf("%q: %q, %v", text, c.Mode, err)
+		if c := parse(t, policy+"\n"+text+"\n"); c.Mode != want {
+			t.Errorf("%q: %q", text, c.Mode)
 		}
 	}
 	for _, text := range []string{"mode: ''", "mode: off", "mode: [observe]", "mode: observe\nio_uring: {mode: strict}"} {
-		if _, err := Parse(strings.NewReader(yamlPolicy() + "\n" + text + "\n")); err == nil {
+		if _, err := Parse(strings.NewReader(policy + "\n" + text + "\n")); err == nil {
 			t.Errorf("%q was accepted", text)
 		}
 	}

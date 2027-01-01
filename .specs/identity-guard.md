@@ -15,14 +15,15 @@ Not here: a general firewall, rules about HTTP methods or paths, and protection 
 
 | Rule | |
 | --- | --- |
-| Target | One IPv4 address and one TCP port. Port 0 means every TCP port |
-| Grant | A pair of a user and a program. What is not granted is refused |
+| Destination | Addresses of IPv4 and IPv6, and the TCP ports for those with a grant: a list, or any |
+| Grant | A user, a program and a destination. What is not granted is refused, and an address of a destination without grants is closed to everybody |
 | User | The real and the effective UID of the process are both that of the user. `root` has no exception |
 | Program | The file that the process runs, known by its device and inode |
-| Another port at the address | Refused to everybody |
-| Anything but TCP at the address, where a hook sees the address | Refused to everybody |
+| Another port at a protected address | Refused to everybody |
+| Anything but TCP at a protected address, where a hook sees the address | Refused to everybody |
 | Other addresses | Not touched |
-| The address as IPv4 in IPv6 (`::ffff:a.b.c.d`) | The same as the address |
+| An address as IPv4 in IPv6 (`::ffff:a.b.c.d`) | The same as the address |
+| A link-local address | Protected on every interface |
 
 The check is made of the process that acts, at each operation. Who opened the connection does not count: a connection that is passed on is checked again in the hands of who gets it.
 
@@ -33,15 +34,16 @@ YAML, one document. An unknown field, a field that comes twice or a second docum
 | Field | Default | Rule |
 | --- | --- | --- |
 | `mode` | `enforce` | `enforce`, or `observe`, which refuses nothing ([visibility.md](visibility.md)); not with `strict` of io_uring |
-| `target.address` | `169.254.169.254` | IPv4, of one machine |
-| `target.port` | `80` | 0 to 65535 |
+| `destinations.NAME.addresses` | | Of one machine each; no zone, and no IPv4 in IPv6 |
+| `destinations.NAME.tcp` | | Ports from 1 to 65535, or `any`. No address has the same port twice |
 | `io_uring.mode` | `compatible` | `compatible`, `audit` or `strict` (section 6) |
 | `executables.NAME.path` | | Absolute and clean; no path twice |
 | `executables.NAME.sha256` | | 64 hexadecimal digits |
-| `users.NAME` | | A list of names from `executables`, none twice, at least one |
+| `users.NAME.PROGRAM` | | A list of names from `destinations`, none twice, at least one |
 
 - Every executable is granted to somebody.
-- At most 4096 grants.
+- At most 256 addresses, and 16384 grants, counted for each user, program, address and port.
+- `target`, which was once the only destination, is an error that says what to write.
 - Two users with the same UID are refused.
 - Users are looked up in `/etc/passwd`, once, at the start: the program is static and asks no directory service.
 
@@ -74,8 +76,8 @@ The files stay open while the policy is in force, so that no other file can get 
 
 | Map | Key | Value |
 | --- | --- | --- |
-| `settings` | 0 | The address, the port, and whether it only observes |
-| `allowed` | inode (8 bytes), device (4), UID (4) | 1 |
+| `settings` | 0 | Whether it only observes |
+| `protected`, `allowed` | | The addresses and the grants ([destinations.md](destinations.md)) |
 | `refusals`, `refused`, `refusal_events` | | For the log only ([visibility.md](visibility.md)) |
 
 `internal/guard` has the same layouts in Go. `TestMapABI` and `TestObjectABI` compare them.
@@ -111,7 +113,7 @@ The status is 0 for success, 1 for a failure and 3 for a wrong command line.
 | A connection is passed on to another process | The process that uses it is checked | Data that a granted program passes on |
 | A granted program is made to do somebody else's work | Nothing | Grants only for small programs made for the purpose, never for a shell or an interpreter |
 | The service is stopped or fails | systemd starts it again | No protection meanwhile, nor before it starts |
-| The machine has the service at another address too, such as over IPv6 | Nothing | Close it with a firewall |
+| The machine has the service at another address too | The manual lists those of the large clouds | An address that is not in the configuration |
 | An administrator of the machine | Nothing | Root can take the policy away |
 | Ways in the kernel that pass by these hooks | The lab tries those of sections 5 and 6 | Others; a firewall beside it is no luxury |
 
@@ -119,10 +121,10 @@ The status is 0 for success, 1 for a failure and 3 for a wrong command line.
 
 - `make test`: the configuration, the checksum, the reports, and that the compiled policy has the programs, maps and layouts that the loader expects.
 - `make check-bpf`: the compiled policy is what its source gives.
-- `make lab`: on a virtual machine, users and programs against three listeners on the loopback: connections, Fast Open, reads and writes, `sendfile`, `splice`, sockets that are inherited or passed on, IPv4 in IPv6, all ports; and the three modes of io_uring.
+- `make lab`: on a virtual machine, users and programs against listeners on its own addresses, of IPv4 and IPv6: connections, Fast Open, reads and writes, `sendfile`, `splice`, sockets that are inherited or passed on, IPv4 in IPv6, all ports; and the three modes of io_uring.
 
 The imported code says that its tests were never run on a live kernel. They were on 2027-01-01, unchanged, on Debian 13 with the kernel 6.12: both suites passed.
 
 ## 10. What changed with the import
 
-The code was imported as `metadata-guard`. The policy in the kernel, the configuration and the checks are as they were. New are the command line (section 7), the log in `log/slog`, the path `/usr/bin` and the packages.
+The code was imported as `metadata-guard`. The checks are as they were, and so were the policy and the configuration until the stages of the roadmap. New are the command line (section 7), the log in `log/slog`, the path `/usr/bin` and the packages.

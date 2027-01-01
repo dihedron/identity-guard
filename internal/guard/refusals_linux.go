@@ -49,9 +49,10 @@ type refusalKey struct {
 	Dev    uint32
 	UID    uint32
 	EUID   uint32
-	IP     uint32 // in the order of the network, zero if not known
+	IP     [16]byte // IPv4 as ::ffff:a.b.c.d, zero if not known
 	Port   uint32
 	Reason uint32
+	_      uint32
 }
 
 // refusal is what the kernel keeps of refusals with the same key.
@@ -196,12 +197,11 @@ func (r *reporter) summary() error {
 
 // target is the address and port for people.
 func (k refusalKey) target() string {
-	if k.IP == 0 {
+	ip := netip.AddrFrom16(k.IP).Unmap()
+	if ip.IsUnspecified() {
 		return "not known"
 	}
-	var a [4]byte
-	binary.NativeEndian.PutUint32(a[:], k.IP)
-	return netip.AddrPortFrom(netip.AddrFrom4(a), uint16(k.Port)).String() //nolint:gosec // the kernel has 16 bits
+	return netip.AddrPortFrom(ip, uint16(k.Port)).String() //nolint:gosec // the kernel has 16 bits
 }
 
 // userName is the name of a user in /etc/passwd, or nothing.

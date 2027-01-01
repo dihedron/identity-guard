@@ -6,6 +6,7 @@ package config
 import (
 	"fmt"
 	"log/slog"
+	"os"
 
 	"github.com/jessevdk/go-flags"
 
@@ -54,8 +55,16 @@ func (cmd *Check) Execute(args []string) error {
 		return err
 	}
 	defer v.Close()
-	slog.Info("the policy is valid", "mode", c.Mode, "grants", len(v.Keys), "target", c.TargetDescription(), "io_uring", c.IOUring.Mode)
+	if err := c.Table(os.Stdout); err != nil {
+		return fmt.Errorf("write the table: %w", err)
+	}
+	slog.Info("the policy is valid", Summary(c, v)...)
 	return nil
+}
+
+// Summary is a policy in the attributes of a line in the log.
+func Summary(c config.Config, v *guard.Verified) []any {
+	return []any{"mode", c.Mode, "addresses", len(c.Addresses()), "grants", v.Count, "io_uring", c.IOUring.Mode}
 }
 
 // NoArguments refuses what follows the options, as a mistyped option would

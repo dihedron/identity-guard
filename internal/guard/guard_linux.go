@@ -6,11 +6,9 @@ import (
 	"bytes"
 	"context"
 	_ "embed" // the compiled policy
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -28,25 +26,34 @@ import (
 //go:embed guard.bpf.o
 var object []byte
 
-// Key is one grant: a program, by its inode, and a user. Like policy, it has the
-// layout of the map in C.
+// Key is one grant: a program, by its inode, a user, an address and a port. Like
+// policy, it has the layout of the map in C.
 type Key struct {
-	Ino uint64
-	Dev uint32
-	UID uint32
+	Ino     uint64
+	Dev     uint32
+	UID     uint32
+	Address [16]byte // IPv4 as ::ffff:a.b.c.d
+	Port    uint32
+	_       uint32
 }
 
+// The values of a grant, as in C. Each user and program that may reach an address
+// has an entry with port 0, which says whether that means any port.
+const (
+	granted   = 1
+	somePorts = 2
+)
+
 type policy struct {
-	TargetIP   uint32
-	TargetPort uint32 // zero permits any TCP port
-	Observe    uint32 // not zero: nothing is refused
+	Observe uint32 // not zero: nothing is refused
 }
 
 // Verified holds the grants of a configuration, and its programs, which stay open
 // so that no other file can get their inodes.
 type Verified struct {
 	Files []*os.File
-	Keys  []Key
+	Keys  map[Key]uint8 // what goes into the map of grants
+	Count int           // of the grants, written out
 }
 
 // Close closes the programs: only after the policy has ended.
@@ -63,7 +70,7 @@ func Verify(c config.Config) (*Verified, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := &Verified{}
+	v := &Verified{Count: len(rules)}
 	ids := map[string]identity.FileID{}
 	seen := map[identity.FileID]string{}
 	for id, spec := range c.Executables {
@@ -80,17 +87,25 @@ func Verify(c config.Config) (*Verified, error) {
 		seen[fid] = id
 		ids[id] = fid
 	}
-	for _, r := range rules {
-		fid := ids[r.ID]
-		v.Keys = append(v.Keys, Key{Ino: fid.Ino, Dev: fid.Dev, UID: r.UID})
-	}
+	v.Keys = keys(rules, ids)
 	return v, nil
 }
 
-// networkWord is an address as the kernel keeps it: its four bytes, in order.
-func networkWord(ip netip.Addr) uint32 {
-	a := ip.As4()
-	return binary.NativeEndian.Uint32(a[:])
+// keys makes the entries of the map of grants.
+func keys(rules []config.Rule, ids map[string]identity.FileID) map[Key]uint8 {
+	out := map[Key]uint8{}
+	for _, r := range rules {
+		fid := ids[r.Program]
+		k := Key{Ino: fid.Ino, Dev: fid.Dev, UID: r.UID, Address: r.Address.As16()}
+		if r.Port == 0 {
+			out[k] = granted
+			continue
+		}
+		out[k] = somePorts // never over any: no address has both
+		k.Port = uint32(r.Port)
+		out[k] = granted
+	}
+	return out
 }
 
 // Preflight fails, with what to do, on a machine that cannot load the policy.
@@ -191,26 +206,25 @@ func Attach(c config.Config, v *Verified, log *slog.Logger) (_ *Guard, err error
 		return nil, fmt.Errorf("load BPF programs for io_uring mode %s (verifier; audit/strict require io_uring LSM hooks): %+v", c.IOUring.Mode, err)
 	}
 
-	settings, allowed := g.collection.Maps["settings"], g.collection.Maps["allowed"]
-	if settings == nil || allowed == nil {
-		return nil, fmt.Errorf("BPF object missing required maps")
-	}
-	p := policy{
-		TargetIP:   networkWord(c.TargetAddr().Addr()),
-		TargetPort: uint32(c.Target.Port),
-	}
+	settings, protected, allowed := g.collection.Maps["settings"], g.collection.Maps["protected"], g.collection.Maps["allowed"]
+	var p policy
 	if g.observe {
 		p.Observe = 1
 	}
 	if err := settings.Put(uint32(0), p); err != nil {
 		return nil, fmt.Errorf("populate settings: %w", err)
 	}
-	for _, key := range v.Keys {
-		if err := allowed.Put(key, uint8(1)); err != nil {
+	for _, ip := range c.Addresses() {
+		if err := protected.Put(ip.As16(), uint8(1)); err != nil {
+			return nil, fmt.Errorf("populate protected map: %w", err)
+		}
+	}
+	for key, value := range v.Keys {
+		if err := allowed.Put(key, value); err != nil {
 			return nil, fmt.Errorf("populate allowed map: %w", err)
 		}
 	}
-	for _, m := range []*ebpf.Map{settings, allowed} {
+	for _, m := range []*ebpf.Map{settings, protected, allowed} {
 		if err := m.Freeze(); err != nil {
 			return nil, fmt.Errorf("freeze policy map: %w", err)
 		}

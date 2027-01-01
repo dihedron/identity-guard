@@ -28,7 +28,7 @@ const (
 )
 
 var basePrograms = []string{"mg_file_permission", "mg_file_receive", "mg_recvmsg", "mg_sendmsg", "mg_connect"}
-var baseMaps = []string{"settings", "protected", "allowed", "refusals", "refused", "refusal_events"}
+var baseMaps = []string{"settings", "protected", "policies", "refusals", "refused", "refusal_events"}
 var uringPrograms = []string{"mg_uring_sqpoll", "mg_uring_override"}
 var uringMaps = []string{"uring_mode", "uring_stats", "uring_events"}
 

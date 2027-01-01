@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -19,7 +20,7 @@ import (
 // The sizes of the tables in the kernel.
 const (
 	MaxAddresses = 256
-	MaxGrants    = 16384 // written out: a user, a program, an address and a port
+	MaxPolicies  = 16384 // written out for each address and port
 )
 
 // Mode says whether the policy refuses, or only reports what it would refuse.
@@ -39,15 +40,44 @@ const (
 	UringStrict     UringMode = "strict"
 )
 
-type Executable struct {
+// Any is the word for every user, every process or every port.
+const Any = "any"
+
+// Action is what a policy does.
+type Action string
+
+// The values of Action.
+const (
+	Allow Action = "allow"
+	Deny  Action = "deny"
+)
+
+// Place is an address with some of its ports.
+type Place struct {
+	Proto   string `yaml:"proto"`
+	Address string `yaml:"address"`
+	Ports   Ports  `yaml:"ports"`
+}
+
+// User is an account, by its name or its number.
+type User struct {
+	Name string  `yaml:"name"`
+	UID  *uint32 `yaml:"uid"`
+}
+
+// Process is a program, and the sum that its file must have.
+type Process struct {
 	Path   string `yaml:"path"`
 	SHA256 string `yaml:"sha256"`
 }
 
-// Destination is what a grant is for: some addresses, and the same ports at each.
-type Destination struct {
-	Addresses []string `yaml:"addresses"`
-	TCP       Ports    `yaml:"tcp"`
+// Policy says whether a process of a user may reach a destination. Each is a name
+// from the lists of the configuration; the process and the user can be Any.
+type Policy struct {
+	Process     string `yaml:"process"`
+	User        string `yaml:"user"`
+	Destination string `yaml:"destination"`
+	Action      Action `yaml:"action"`
 }
 
 // Ports is a list of ports, or the word "any".
@@ -58,12 +88,12 @@ type Ports struct {
 
 // UnmarshalYAML reads either form.
 func (p *Ports) UnmarshalYAML(node *yaml.Node) error {
-	if node.Kind == yaml.ScalarNode && node.Value == "any" {
+	if node.Kind == yaml.ScalarNode && node.Value == Any {
 		p.Any = true
 		return nil
 	}
 	if node.Kind != yaml.SequenceNode {
-		return typeError(node, "tcp is a list of ports, or the word any")
+		return typeError(node, "ports is a list, or the word any")
 	}
 	return node.Decode(&p.List)
 }
@@ -71,20 +101,9 @@ func (p *Ports) UnmarshalYAML(node *yaml.Node) error {
 // String is the ports for people.
 func (p Ports) String() string {
 	if p.Any {
-		return "any"
+		return Any
 	}
 	return strings.Trim(strings.ReplaceAll(fmt.Sprint(p.List), " ", ", "), "[]")
-}
-
-// Programs are the programs of a user, each with the names of its destinations.
-type Programs map[string][]string
-
-// UnmarshalYAML explains the form to those who have a list of programs.
-func (p *Programs) UnmarshalYAML(node *yaml.Node) error {
-	if node.Kind != yaml.MappingNode {
-		return typeError(node, "a user has programs, and each program a list of destinations: root: {agent: [metadata]}")
-	}
-	return node.Decode((*map[string][]string)(p))
 }
 
 // typeError is an error that does not keep the decoder from finding more.
@@ -97,20 +116,22 @@ type Config struct {
 	IOUring struct {
 		Mode UringMode `yaml:"mode"`
 	} `yaml:"io_uring"`
-	Destinations map[string]Destination `yaml:"destinations"`
-	Executables  map[string]Executable  `yaml:"executables"`
-	Users        map[string]Programs    `yaml:"users"`
-
-	// Target is how the only destination was once written. It is here for its error.
-	Target yaml.Node `yaml:"target"`
+	Destinations map[string][]Place `yaml:"destinations"`
+	Users        map[string]User    `yaml:"users"`
+	Processes    map[string]Process `yaml:"processes"`
+	Policies     []Policy           `yaml:"policies"`
 }
 
-// Rule is a grant that is written out: one user, program, address and port.
+// AnyUser is the number for every user in a Rule. No account can have it.
+const AnyUser = 1<<32 - 1
+
+// Rule is a policy that is written out: one address and port.
 type Rule struct {
-	UID     uint32
-	Program string
+	Process string // empty is any
+	UID     uint32 // AnyUser is any
 	Address netip.Addr
 	Port    uint16 // 0 is any
+	Action  Action
 }
 
 func Parse(r io.Reader) (Config, error) {
@@ -119,11 +140,7 @@ func Parse(r io.Reader) (Config, error) {
 	c.IOUring.Mode = UringCompatible
 	d := yaml.NewDecoder(r)
 	d.KnownFields(true)
-	err := d.Decode(&c)
-	if c.Target.Kind != 0 {
-		return c, fmt.Errorf("line %d: target is now destinations: write destinations: {metadata: {addresses: [169.254.169.254], tcp: [80]}}, and for each user the programs with their destinations: root: {agent: [metadata]}", c.Target.Line)
-	}
-	if err != nil {
+	if err := d.Decode(&c); err != nil {
 		return c, fmt.Errorf("decode YAML: %w", err)
 	}
 	var extra any
@@ -150,26 +167,60 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("io_uring.mode must be compatible, audit, or strict (got %q)", c.IOUring.Mode)
 	}
-	if len(c.Destinations) == 0 || len(c.Executables) == 0 || len(c.Users) == 0 {
-		return fmt.Errorf("destinations, executables and users need at least one entry each")
+	if len(c.Destinations) == 0 {
+		return fmt.Errorf("destinations: there is nothing to protect")
 	}
-	if err := c.validateDestinations(); err != nil {
-		return err
+	for _, check := range []func() error{c.validateDestinations, c.validateUsers, c.validateProcesses, c.validatePolicies} {
+		if err := check(); err != nil {
+			return err
+		}
 	}
+	return nil
+}
+
+// checkName refuses names that a policy could not use.
+func checkName(list, name string) error {
+	if name == "" || name == Any {
+		return fmt.Errorf("%s: %q is not a name that one can give", list, name)
+	}
+	return nil
+}
+
+func (c Config) validateUsers() error {
+	for _, name := range slices.Sorted(maps.Keys(c.Users)) {
+		if err := checkName("users", name); err != nil {
+			return err
+		}
+		u := c.Users[name]
+		if (u.Name == "") == (u.UID == nil) {
+			return fmt.Errorf("user %q: it needs a name or a uid, and not both", name)
+		}
+		if u.UID != nil && *u.UID == AnyUser {
+			return fmt.Errorf("user %q: no account can have the uid %d", name, *u.UID)
+		}
+	}
+	return nil
+}
+
+func (c Config) validateProcesses() error {
 	paths := map[string]string{}
-	for id, e := range c.Executables {
-		if id == "" || !filepath.IsAbs(e.Path) || filepath.Clean(e.Path) != e.Path || e.Path == "/" {
-			return fmt.Errorf("executable %q: path must be a clean absolute file path", id)
+	for _, name := range slices.Sorted(maps.Keys(c.Processes)) {
+		if err := checkName("processes", name); err != nil {
+			return err
 		}
-		if previous, ok := paths[e.Path]; ok {
-			return fmt.Errorf("executables %q and %q specify the same path", previous, id)
+		p := c.Processes[name]
+		if !filepath.IsAbs(p.Path) || filepath.Clean(p.Path) != p.Path || p.Path == "/" {
+			return fmt.Errorf("process %q: path must be a clean absolute file path", name)
 		}
-		paths[e.Path] = id
-		if b, err := hex.DecodeString(e.SHA256); err != nil || len(b) != 32 {
-			return fmt.Errorf("executable %q: sha256 must be exactly 64 hex characters", id)
+		if other, ok := paths[p.Path]; ok {
+			return fmt.Errorf("processes %q and %q have the same path", other, name)
+		}
+		paths[p.Path] = name
+		if b, err := hex.DecodeString(p.SHA256); err != nil || len(b) != 32 {
+			return fmt.Errorf("process %q: sha256 must be exactly 64 hex characters", name)
 		}
 	}
-	return c.validateGrants()
+	return nil
 }
 
 // parseAddress reads an address of one machine.
@@ -190,41 +241,43 @@ func parseAddress(text string) (netip.Addr, error) {
 
 // validateDestinations refuses addresses and ports that are wrong, or there twice.
 func (c Config) validateDestinations() error {
-	type place struct {
+	type endpoint struct {
 		ip   netip.Addr
 		port uint16 // 0 is any
 	}
-	ports := map[place]string{} // the destination that has it
-	protected := map[netip.Addr]string{}
+	ports := map[endpoint]bool{}
+	protected := map[netip.Addr]bool{}
 	for _, name := range slices.Sorted(maps.Keys(c.Destinations)) {
-		d := c.Destinations[name]
-		if name == "" || len(d.Addresses) == 0 || !d.TCP.Any && len(d.TCP.List) == 0 {
-			return fmt.Errorf("destination %q: it needs a name, addresses, and ports in tcp (or the word any)", name)
+		if err := checkName("destinations", name); err != nil {
+			return err
 		}
-		list := d.TCP.List
-		if d.TCP.Any {
-			list = []uint16{0}
-		} else if slices.Contains(list, 0) {
-			return fmt.Errorf("destination %q: 0 is not a port; for all of them write tcp: any", name)
+		if len(c.Destinations[name]) == 0 {
+			return fmt.Errorf("destination %q: it needs at least one address", name)
 		}
-		for _, text := range d.Addresses {
-			ip, err := parseAddress(text)
+		for _, place := range c.Destinations[name] {
+			if place.Proto != "tcp" {
+				return fmt.Errorf("destination %q: proto must be tcp (got %q)", name, place.Proto)
+			}
+			ip, err := parseAddress(place.Address)
 			if err != nil {
 				return fmt.Errorf("destination %q: %w", name, err)
 			}
-			if other, ok := ports[place{ip, 0}]; ok {
-				return fmt.Errorf("destinations %q and %q both have %s, and the first has any port", other, name, ip)
+			if !place.Ports.Any && len(place.Ports.List) == 0 {
+				return fmt.Errorf("destination %q: %s needs ports, or the word any", name, ip)
 			}
-			if other, ok := protected[ip]; ok && d.TCP.Any {
-				return fmt.Errorf("destinations %q and %q both have %s, and the second has any port", other, name, ip)
+			if slices.Contains(place.Ports.List, 0) {
+				return fmt.Errorf("destination %q: 0 is not a port; for all of them write ports: any", name)
 			}
-			for _, port := range list {
-				if other, ok := ports[place{ip, port}]; ok {
-					return fmt.Errorf("destinations %q and %q both have %s with port %d", other, name, ip, port)
+			if ports[endpoint{ip, 0}] || protected[ip] && place.Ports.Any {
+				return fmt.Errorf("destination %q: %s is there twice, and once with any port", name, ip)
+			}
+			for _, port := range place.Ports.orZero() {
+				if ports[endpoint{ip, port}] {
+					return fmt.Errorf("destination %q: %s is there twice with port %d", name, ip, port)
 				}
-				ports[place{ip, port}] = name
+				ports[endpoint{ip, port}] = true
 			}
-			protected[ip] = name
+			protected[ip] = true
 		}
 	}
 	if len(protected) > MaxAddresses {
@@ -233,43 +286,73 @@ func (c Config) validateDestinations() error {
 	return nil
 }
 
-// validateGrants refuses names that are not known, grants that come twice, and
-// programs without one.
-func (c Config) validateGrants() error {
+// orZero is the list of ports, or 0 for any.
+func (p Ports) orZero() []uint16 {
+	if p.Any {
+		return []uint16{0}
+	}
+	return p.List
+}
+
+// String is a policy for messages.
+func (p Policy) String() string {
+	return fmt.Sprintf("policy {process: %s, user: %s, destination: %s, action: %s}", p.Process, p.User, p.Destination, p.Action)
+}
+
+// covers says whether two names, of which one can be Any, have something in common.
+func covers(a, b string) bool { return a == b || a == Any || b == Any }
+
+// validatePolicies refuses names that are not known, policies that come twice or
+// promise what they do not keep, and users and processes without one.
+func (c Config) validatePolicies() error {
 	count := 0
-	used := map[string]bool{}
-	for user, programs := range c.Users {
-		if user == "" || len(programs) == 0 {
-			return fmt.Errorf("user %q: it needs a name and at least one program", user)
+	seen := map[Policy]bool{}
+	users, processes := map[string]bool{Any: true}, map[string]bool{Any: true}
+	for _, p := range c.Policies {
+		if p.Action != Allow && p.Action != Deny {
+			return fmt.Errorf("%s: action must be allow or deny", p)
 		}
-		for program, destinations := range programs {
-			if _, ok := c.Executables[program]; !ok {
-				return fmt.Errorf("user %q: unknown executable %q", user, program)
+		places, ok := c.Destinations[p.Destination]
+		if !ok {
+			return fmt.Errorf("%s: unknown destination %q", p, p.Destination)
+		}
+		if _, ok := c.Users[p.User]; !ok && p.User != Any {
+			return fmt.Errorf("%s: unknown user %q", p, p.User)
+		}
+		if _, ok := c.Processes[p.Process]; !ok && p.Process != Any {
+			return fmt.Errorf("%s: unknown process %q", p, p.Process)
+		}
+		who := p
+		who.Action = ""
+		if seen[who] {
+			return fmt.Errorf("%s: there are two for the same process, user and destination", p)
+		}
+		seen[who], users[p.User], processes[p.Process] = true, true, true
+		for _, place := range places {
+			count += len(place.Ports.orZero())
+			if p.Process == Any && p.User == Any && p.Action == Allow && place.Ports.Any {
+				return fmt.Errorf("%s: this leaves %s without protection: take it out of the destinations", p, place.Address)
 			}
-			if len(destinations) == 0 {
-				return fmt.Errorf("user %q, executable %q: it needs at least one destination", user, program)
-			}
-			used[program] = true
-			seen := map[string]bool{}
-			for _, name := range destinations {
-				d, ok := c.Destinations[name]
-				if !ok {
-					return fmt.Errorf("user %q, executable %q: unknown destination %q", user, program, name)
+		}
+		if p.Action == Deny && p.Process != Any {
+			for _, other := range c.Policies {
+				if other.Action == Allow && other.Process == Any && other.Destination == p.Destination && covers(other.User, p.User) {
+					return fmt.Errorf("%s: a copy of the program would get through, as another policy allows any process", p)
 				}
-				if seen[name] {
-					return fmt.Errorf("user %q, executable %q: destination %q is there twice", user, program, name)
-				}
-				seen[name] = true
-				count += len(d.Addresses) * max(1, len(d.TCP.List))
 			}
 		}
 	}
-	if count > MaxGrants {
-		return fmt.Errorf("%d grants, counted for each user, program, address and port: the most are %d", count, MaxGrants)
+	if count > MaxPolicies {
+		return fmt.Errorf("%d policies, counted for each address and port: the most are %d", count, MaxPolicies)
 	}
-	for id := range c.Executables {
-		if !used[id] {
-			return fmt.Errorf("executable %q is not assigned to a user", id)
+	for _, name := range slices.Sorted(maps.Keys(c.Users)) {
+		if !users[name] {
+			return fmt.Errorf("user %q has no policy", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Processes)) {
+		if !processes[name] {
+			return fmt.Errorf("process %q has no policy", name)
 		}
 	}
 	return nil
@@ -278,91 +361,115 @@ func (c Config) validateGrants() error {
 // Addresses are all that is protected, in order.
 func (c Config) Addresses() []netip.Addr {
 	seen := map[netip.Addr]bool{}
-	for _, d := range c.Destinations {
-		for _, text := range d.Addresses {
-			seen[netip.MustParseAddr(text)] = true // Validate has read it
+	for _, places := range c.Destinations {
+		for _, place := range places {
+			seen[netip.MustParseAddr(place.Address)] = true // Validate has read it
 		}
 	}
 	return slices.SortedFunc(maps.Keys(seen), netip.Addr.Compare)
 }
 
-// Closed are the destinations that nobody has a grant for, in order.
+// Closed are the destinations that nobody is allowed to reach, in order.
 func (c Config) Closed() []string {
 	open := map[string]bool{}
-	for _, programs := range c.Users {
-		for _, destinations := range programs {
-			for _, name := range destinations {
-				open[name] = true
-			}
+	for _, p := range c.Policies {
+		if p.Action == Allow {
+			open[p.Destination] = true
 		}
 	}
 	return slices.DeleteFunc(slices.Sorted(maps.Keys(c.Destinations)), func(name string) bool { return open[name] })
 }
 
-// Table writes who may reach what, and with what, for people to check.
+// Wide are the policies that allow any process or any user.
+func (c Config) Wide() []Policy {
+	return slices.DeleteFunc(slices.Clone(c.Policies), func(p Policy) bool {
+		return p.Action == Deny || p.Process != Any && p.User != Any
+	})
+}
+
+// Table writes the policies for people to check, and what is closed.
 func (c Config) Table(w io.Writer) error {
 	t := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	// a write that fails shows in Flush
-	row := func(user, program, name string) {
-		d := c.Destinations[name]
-		_, _ = fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\n", user, program, name, strings.Join(d.Addresses, ", "), d.TCP)
-	}
-	_, _ = fmt.Fprintln(t, "USER\tPROGRAM\tDESTINATION\tADDRESSES\tTCP")
-	for _, user := range slices.Sorted(maps.Keys(c.Users)) {
-		for _, program := range slices.Sorted(maps.Keys(c.Users[user])) {
-			for _, name := range c.Users[user][program] {
-				row(user, c.Executables[program].Path, name)
-			}
+	row := func(action Action, user, process, destination string) {
+		for _, place := range c.Destinations[destination] {
+			_, _ = fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", destination, user, process, action, place.Proto, place.Address, place.Ports)
 		}
 	}
+	_, _ = fmt.Fprintln(t, "DESTINATION\tUSER\tPROCESS\tACTION\tPROTO\tADDRESS\tPORTS")
+	policies := slices.SortedFunc(slices.Values(c.Policies), func(a, b Policy) int {
+		return cmp.Or(cmp.Compare(a.Destination, b.Destination), cmp.Compare(a.User, b.User), cmp.Compare(a.Process, b.Process))
+	})
+	for _, p := range policies {
+		user, process := Any, Any
+		if p.User != Any {
+			user = c.Users[p.User].String()
+		}
+		if p.Process != Any {
+			process = c.Processes[p.Process].Path
+		}
+		row(p.Action, user, process, p.Destination)
+	}
 	for _, name := range c.Closed() {
-		row("(nobody)", "", name)
+		row("closed", "(everyone)", "", name)
 	}
 	return t.Flush()
 }
 
-// Resolve writes out the grants, with the numbers that the accounts of this machine
-// have for the users.
+// String is the account, and not its name in the configuration.
+func (u User) String() string {
+	if u.UID != nil {
+		return "uid " + strconv.FormatUint(uint64(*u.UID), 10)
+	}
+	return u.Name
+}
+
+// Resolve writes out the policies, with the numbers that the accounts of this
+// machine have for the users.
 func (c Config) Resolve() ([]Rule, error) {
 	return c.resolve(user.Lookup)
 }
 
 func (c Config) resolve(lookup func(string) (*user.User, error)) ([]Rule, error) {
-	var rules []Rule
+	uids := map[string]uint32{Any: AnyUser}
 	seen := map[uint32]string{}
-	for name, programs := range c.Users {
-		u, err := lookup(name)
+	for _, name := range slices.Sorted(maps.Keys(c.Users)) {
+		uid, err := c.Users[name].number(lookup)
 		if err != nil {
-			return nil, fmt.Errorf("resolve user %q: %w", name, err)
+			return nil, fmt.Errorf("user %q: %w", name, err)
 		}
-		n, err := strconv.ParseUint(u.Uid, 10, 32)
-		if err != nil || n == 4294967295 {
-			return nil, fmt.Errorf("user %q has invalid Linux UID %q", name, u.Uid)
+		if other, ok := seen[uid]; ok {
+			return nil, fmt.Errorf("users %q and %q both have the UID %d", other, name, uid)
 		}
-		uid := uint32(n)
-		if previous, ok := seen[uid]; ok {
-			return nil, fmt.Errorf("accounts %q and %q share UID %d", previous, name, uid)
+		seen[uid], uids[name] = name, uid
+	}
+	var rules []Rule
+	for _, p := range c.Policies {
+		process := p.Process
+		if process == Any {
+			process = ""
 		}
-		seen[uid] = name
-		for program, destinations := range programs {
-			for _, destination := range destinations {
-				rules = append(rules, writeOut(uid, program, c.Destinations[destination])...)
+		for _, place := range c.Destinations[p.Destination] {
+			for _, port := range place.Ports.orZero() {
+				rules = append(rules, Rule{Process: process, UID: uids[p.User], Address: netip.MustParseAddr(place.Address), Port: port, Action: p.Action})
 			}
 		}
 	}
 	return rules, nil
 }
 
-// writeOut makes the grants for each address and port of a destination.
-func writeOut(uid uint32, program string, d Destination) (rules []Rule) {
-	ports := d.TCP.List
-	if d.TCP.Any {
-		ports = []uint16{0}
+// number is the UID of an account.
+func (u User) number(lookup func(string) (*user.User, error)) (uint32, error) {
+	if u.UID != nil {
+		return *u.UID, nil
 	}
-	for _, text := range d.Addresses {
-		for _, port := range ports {
-			rules = append(rules, Rule{UID: uid, Program: program, Address: netip.MustParseAddr(text), Port: port})
-		}
+	account, err := lookup(u.Name)
+	if err != nil {
+		return 0, err
 	}
-	return rules
+	n, err := strconv.ParseUint(account.Uid, 10, 32)
+	if err != nil || n == AnyUser {
+		return 0, fmt.Errorf("account %q has the invalid UID %q", u.Name, account.Uid)
+	}
+	return uint32(n), nil
 }

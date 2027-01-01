@@ -1,19 +1,18 @@
 destinations:
   metadata:
-    addresses: [169.254.169.254, "fd00:ec2::254", "fe80::a9fe:a9fe"]
-    tcp: [80]
+    - {proto: tcp, address: 169.254.169.254, ports: [80]}
+    - {proto: tcp, address: "fe80::a9fe:a9fe", ports: [80]}
   containers:
-    addresses: [169.254.170.2]
-    tcp: [80, 8080]
+    - {proto: tcp, address: 169.254.170.2, ports: [80, 8080]}
   closed:
-    addresses: [192.0.2.1]
-    tcp: any
-executables:
-  a: {path: /opt/clients/a, sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
-  b: {path: /opt/clients/b, sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+    - {proto: tcp, address: 192.0.2.1, ports: any}
 users:
-  root:
-    a: [metadata]
-    b: [containers, metadata]
-  developer:
-    b: [containers]
+  spire: {name: spire}
+  backup: {uid: 998}
+processes:
+  plugin: {path: /opt/clients/plugin, sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+  tool: {path: /opt/clients/tool, sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+policies:
+  - {process: plugin, user: spire, destination: metadata, action: allow}
+  - {process: tool, user: any, destination: containers, action: allow}
+  - {process: tool, user: backup, destination: containers, action: deny}

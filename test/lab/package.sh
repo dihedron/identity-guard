@@ -14,9 +14,10 @@ sum="$(sha256sum /opt/metadata-clients/agent | cut -d' ' -f1)"
 # config PATH: the configuration with this path for the agent
 config() {
 	install -m 0600 /dev/stdin /etc/identity-guard/config.yaml <<-YAML
-		destinations: {echo: {addresses: [127.0.0.2], tcp: [18080]}}
-		executables: {agent: {path: $1, sha256: $sum}}
-		users: {root: {agent: [echo]}}
+		destinations: {echo: [{proto: tcp, address: 127.0.0.2, ports: [18080]}]}
+		users: {root: {name: root}}
+		processes: {agent: {path: $1, sha256: $sum}}
+		policies: [{process: agent, user: root, destination: echo, action: allow}]
 	YAML
 }
 

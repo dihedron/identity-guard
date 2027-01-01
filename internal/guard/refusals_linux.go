@@ -35,11 +35,12 @@ const (
 
 // reasons are the words for enum reason in C.
 var reasons = map[uint32]string{
-	1: "no grant",
+	1: "no policy",
 	2: "port",
 	3: "not TCP",
 	4: "real and effective user differ",
 	5: "not known",
+	6: "denied",
 }
 
 // refusalKey is what makes refusals the same. Like refusal, it has the layout of

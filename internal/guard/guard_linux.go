@@ -26,34 +26,37 @@ import (
 //go:embed guard.bpf.o
 var object []byte
 
-// Key is one grant: a program, by its inode, a user, an address and a port. Like
-// policy, it has the layout of the map in C.
+// Key is what a policy is for: a program, by its inode, a user, an address and a
+// port. Like settings, it has the layout of the map in C.
 type Key struct {
-	Ino     uint64
-	Dev     uint32
-	UID     uint32
-	Address [16]byte // IPv4 as ::ffff:a.b.c.d
-	Port    uint32
-	_       uint32
+	Ino      uint64 // zero, with Dev, for any program
+	Dev      uint32
+	UID      uint32   // config.AnyUser for any
+	Address  [16]byte // IPv4 as ::ffff:a.b.c.d
+	Port     uint32
+	Protocol uint32
 }
 
-// The values of a grant, as in C. Each user and program that may reach an address
-// has an entry with port 0, which says whether that means any port.
+const tcp = 6
+
+// The values of a policy, as in C. There is always an entry with port 0, which is
+// for any port or says that the ports have their own.
 const (
-	granted   = 1
-	somePorts = 2
+	allow     = 1
+	deny      = 2
+	allowSome = 3
+	denySome  = 4
 )
 
-type policy struct {
+type settings struct {
 	Observe uint32 // not zero: nothing is refused
 }
 
-// Verified holds the grants of a configuration, and its programs, which stay open
+// Verified holds the policies of a configuration, and its programs, which stay open
 // so that no other file can get their inodes.
 type Verified struct {
 	Files []*os.File
-	Keys  map[Key]uint8 // what goes into the map of grants
-	Count int           // of the grants, written out
+	Keys  map[Key]uint8 // what goes into the map of policies
 }
 
 // Close closes the programs: only after the policy has ended.
@@ -63,26 +66,26 @@ func (v *Verified) Close() {
 	}
 }
 
-// Verify resolves account names and validates every allowlisted executable.
+// Verify resolves account names and validates every program.
 // No eBPF program is attached until every entry has passed.
 func Verify(c config.Config) (*Verified, error) {
 	rules, err := c.Resolve()
 	if err != nil {
 		return nil, err
 	}
-	v := &Verified{Count: len(rules)}
+	v := &Verified{}
 	ids := map[string]identity.FileID{}
 	seen := map[identity.FileID]string{}
-	for id, spec := range c.Executables {
+	for id, spec := range c.Processes {
 		f, fid, err := identity.Verify(spec.Path, spec.SHA256)
 		if err != nil {
 			v.Close()
-			return nil, fmt.Errorf("verify executable %q: %w", id, err)
+			return nil, fmt.Errorf("verify process %q: %w", id, err)
 		}
 		v.Files = append(v.Files, f)
 		if previous, ok := seen[fid]; ok {
 			v.Close()
-			return nil, fmt.Errorf("executables %q and %q are the same inode", previous, id)
+			return nil, fmt.Errorf("processes %q and %q are the same inode", previous, id)
 		}
 		seen[fid] = id
 		ids[id] = fid
@@ -91,19 +94,21 @@ func Verify(c config.Config) (*Verified, error) {
 	return v, nil
 }
 
-// keys makes the entries of the map of grants.
+// keys makes the entries of the map of policies.
 func keys(rules []config.Rule, ids map[string]identity.FileID) map[Key]uint8 {
 	out := map[Key]uint8{}
 	for _, r := range rules {
-		fid := ids[r.Program]
-		k := Key{Ino: fid.Ino, Dev: fid.Dev, UID: r.UID, Address: r.Address.As16()}
-		if r.Port == 0 {
-			out[k] = granted
-			continue
+		fid := ids[r.Process] // zero for any
+		k := Key{Ino: fid.Ino, Dev: fid.Dev, UID: r.UID, Address: r.Address.As16(), Protocol: tcp}
+		one, some := uint8(allow), uint8(allowSome)
+		if r.Action == config.Deny {
+			one, some = deny, denySome
 		}
-		out[k] = somePorts // never over any: no address has both
-		k.Port = uint32(r.Port)
-		out[k] = granted
+		if r.Port != 0 {
+			out[k] = some // never over any: no address has both
+			k.Port = uint32(r.Port)
+		}
+		out[k] = one
 	}
 	return out
 }
@@ -206,12 +211,12 @@ func Attach(c config.Config, v *Verified, log *slog.Logger) (_ *Guard, err error
 		return nil, fmt.Errorf("load BPF programs for io_uring mode %s (verifier; audit/strict require io_uring LSM hooks): %+v", c.IOUring.Mode, err)
 	}
 
-	settings, protected, allowed := g.collection.Maps["settings"], g.collection.Maps["protected"], g.collection.Maps["allowed"]
-	var p policy
+	settingsMap, protected, policies := g.collection.Maps["settings"], g.collection.Maps["protected"], g.collection.Maps["policies"]
+	var p settings
 	if g.observe {
 		p.Observe = 1
 	}
-	if err := settings.Put(uint32(0), p); err != nil {
+	if err := settingsMap.Put(uint32(0), p); err != nil {
 		return nil, fmt.Errorf("populate settings: %w", err)
 	}
 	for _, ip := range c.Addresses() {
@@ -220,11 +225,11 @@ func Attach(c config.Config, v *Verified, log *slog.Logger) (_ *Guard, err error
 		}
 	}
 	for key, value := range v.Keys {
-		if err := allowed.Put(key, value); err != nil {
-			return nil, fmt.Errorf("populate allowed map: %w", err)
+		if err := policies.Put(key, value); err != nil {
+			return nil, fmt.Errorf("populate policies map: %w", err)
 		}
 	}
-	for _, m := range []*ebpf.Map{settings, protected, allowed} {
+	for _, m := range []*ebpf.Map{settingsMap, protected, policies} {
 		if err := m.Freeze(); err != nil {
 			return nil, fmt.Errorf("freeze policy map: %w", err)
 		}

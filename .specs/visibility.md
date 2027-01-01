@@ -23,7 +23,7 @@ Not here: more addresses (stage 2), and a policy that outlives the service (stag
 ## 3. Refusals in the log
 
 ```
-level=WARN msg=refused user=www-data uid=33 program=/usr/bin/curl pid=4211 target=169.254.169.254:80 reason="no grant" count=1
+level=WARN msg=refused user=www-data uid=33 program=/usr/bin/curl pid=4211 target=169.254.169.254:80 reason="no policy" count=1
 ```
 
 | Field | Where it comes from |
@@ -38,7 +38,7 @@ Refusals are the same if the program, both users, the target and the reason are.
 
 | Reason | |
 | --- | --- |
-| `no grant` | This user may not use this program here |
+| `no policy` | This user may not use this program here |
 | `port` | Another port than the one of the configuration |
 | `not TCP` | |
 | `real and effective user differ` | |
@@ -57,7 +57,7 @@ What is allowed is not reported, and costs nothing more than today.
 - The start says, as a warning, that nothing is refused.
 - A refusal of another security module stands, as always.
 
-The manual gets a chapter for it: observe for some days and one restart of the machine, give grants to what is right, then enforce.
+The manual gets a chapter for it: observe for some days and one restart of the machine, write policies for what is right, then enforce.
 
 ## 5. The policy inside the program
 

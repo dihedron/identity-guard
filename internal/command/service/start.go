@@ -49,12 +49,15 @@ func (cmd *Start) Execute(args []string) error {
 	}()
 
 	if c.Mode == config.Observe {
-		slog.Warn("observing: nothing is refused", command.Summary(c, v)...)
+		slog.Warn("observing: nothing is refused", command.Summary(c)...)
 	} else {
-		slog.Info("enforcing", command.Summary(c, v)...)
+		slog.Info("enforcing", command.Summary(c)...)
+	}
+	for _, p := range c.Wide() {
+		slog.Warn("a policy allows more than one process of one user", "process", p.Process, "user", p.User, "destination", p.Destination)
 	}
 	for _, name := range c.Closed() {
-		slog.Info("nobody has a grant for this destination", "destination", name)
+		slog.Info("nobody may reach this destination", "destination", name)
 	}
 	if err := notify("READY=1"); err != nil {
 		return err

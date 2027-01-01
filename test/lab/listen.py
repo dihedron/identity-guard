@@ -7,7 +7,7 @@ import socket
 import socketserver
 import threading
 
-HERE = ["127.0.0.1", "127.0.0.2", "127.0.0.3", "127.0.0.4", "::1"]
+HERE = [f"127.0.0.{n}" for n in range(1, 8)] + ["::1"]
 SERVICE = ["fd00:6967::2", "fd00:6967::3", "fe80::a9fe:a9fe%far0", "fe80::a9fe:a9fe%far1"]
 
 

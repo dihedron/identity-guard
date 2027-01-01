@@ -7,29 +7,29 @@ Every process on a cloud machine can ask `169.254.169.254` for its configuration
 ```yaml
 destinations:
   metadata:
-    addresses: [169.254.169.254, "fd00:ec2::254"]
-    tcp: [80]
-executables:
-  agent:
-    path: /opt/metadata-clients/agent
-    sha256: "<from sha256sum>"
+    - {proto: tcp, address: 169.254.169.254, ports: [80]}
 users:
-  root:
-    agent: [metadata]
+  spire: {name: spire}
+processes:
+  openstack-plugin:
+    path: /opt/spire/plugins/openstack-agent-plugin
+    sha256: "<from sha256sum>"
+policies:
+  - {process: openstack-plugin, user: spire, destination: metadata, action: allow}
 ```
 
-Here only `root` reaches the service, and only with that very file. `root` with `curl` does not.
+Here only the agent plugin of SPIRE reaches the service, and only when the user `spire` runs it. Nobody else does: not `root`, and not `spire` with `curl`. All addresses that are not in `destinations` stay as they are: it is not a firewall that closes everything by default.
 
 There is no proxy: an allowed program talks to the real service. The decision is made in the kernel (eBPF programs at its security hooks) at each connection, and again at each read and write, so a connection that is passed on to another process is of no use to it.
 
 ## Status
 
-Not released yet: 0.1.0 comes when everything in the [roadmap](.specs/roadmap.md) is built and tested. The policy works on Debian 13 (kernel 6.12) and Ubuntu 24.04 (kernel 6.8): `make lab` tries it there.
+Not released yet: 0.1.0 comes when everything in the [roadmap](.specs/roadmap.md) is built and tested. It works on Debian 13 (kernel 6.12) and Ubuntu 24.04 (kernel 6.8): `make lab` tries it there.
 
 Known limits:
 
-- Grants are for TCP only. Everything else to a protected address is refused, and that includes DNS and time (NTP): Google Cloud and Oracle Cloud have them at the address of the metadata service, so enforcing the policy there cuts them off. UDP is on the [roadmap](.specs/roadmap.md).
-- The policy is in force while the service runs: not before it starts, and not after it stops or fails.
+- Policies are for TCP only. Everything else to a protected address is refused, and that includes DNS and time (NTP): Google Cloud and Oracle Cloud have them at the address of the metadata service, so enforcing them there cuts them off. UDP is on the [roadmap](.specs/roadmap.md).
+- The policies are in force while the service runs: not before it starts, and not after it stops or fails.
 - It does not hold back an administrator of the machine, and it is not a firewall. The manual says what it does not cover.
 
 ## Install
@@ -51,7 +51,7 @@ sudo install -D -o root -g root -m 0755 agent /opt/metadata-clients/agent
 sudo fsverity enable /opt/metadata-clients/agent
 sha256sum /opt/metadata-clients/agent
 
-# the policy
+# the policies
 sudo install -m 0600 /etc/identity-guard/config.example.yaml /etc/identity-guard/config.yaml
 sudoedit /etc/identity-guard/config.yaml
 sudo identity-guard config check
@@ -61,22 +61,22 @@ sudo systemctl enable --now identity-guard
 Begin with `mode: observe` in the configuration. Nothing is refused then, and the log says what would be:
 
 ```
-level=WARN msg="would be refused" user=root uid=0 program=/usr/bin/curl pid=4211 target=169.254.169.254:80 reason="no grant" count=1
+level=WARN msg="would be refused" user=root uid=0 program=/usr/bin/curl pid=4211 target=169.254.169.254:80 reason="no policy" count=1
 ```
 
-`cloud-init` and the agent of your cloud usually need a grant. When the log has nothing left that should get through, take `mode: observe` out and restart the service.
+`cloud-init` and the agent of your cloud may have a reason to ask, and then need a policy. When the log has nothing left that should get through, take `mode: observe` out and restart the service.
 
 | Command | What it does |
 | --- | --- |
 | `identity-guard config check [-c FILE]` | Checks the configuration, the users and the programs, and loads nothing |
-| `identity-guard service start [-c FILE]` | Puts the policy in force until it is stopped |
+| `identity-guard service start [-c FILE]` | Puts the policies in force until it is stopped |
 | `identity-guard version [-v] [-u]` | The version; `-v` shows the build, `-u` asks GitHub for a newer release |
 
 The [manual](docs/manual.adoc) has the configuration in full, the modes for io_uring, and how it works.
 
 ## Develop
 
-`make help` lists the targets, and [AGENTS.md](AGENTS.md) has the rules of the project. `make lab` runs the policy on a virtual machine made for it: do not run the tests of `test/lab` on your own.
+`make help` lists the targets, and [AGENTS.md](AGENTS.md) has the rules of the project. `make lab` tries it on virtual machines made for that: do not run the tests of `test/lab` on your own.
 
 ## License
 

@@ -1,6 +1,6 @@
 # Stage 2: cover every address
 
-- **Status:** Approved and built, 2027-01-01 (stage 2)
+- **Status:** Approved and built, 2027-01-01 (stage 2). The configuration (sections 2 and 3) and the map of grants (section 4) have changed since: [policies.md](policies.md)
 - **Related specs:** [roadmap.md](roadmap.md), [identity-guard.md](identity-guard.md), [visibility.md](visibility.md)
 
 It takes the place of the design for several destinations that came with the imported code, which is in the history of Git. UDP is left for later, as is the rule for all other addresses that it had: identity-guard is not a firewall.

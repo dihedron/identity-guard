@@ -18,9 +18,17 @@ sum="$(sha256sum "$dir/a" | cut -d' ' -f1)"
 for mode in enforce observe; do
 	cat >"$dir/$mode.yaml" <<-YAML
 		mode: $mode
-		destinations: {echo: {addresses: [127.0.0.2, "fd00:6967::2"], tcp: [18080]}}
-		executables: {a: {path: $dir/a, sha256: $sum}}
-		users: {root: {a: [echo]}}
+		destinations:
+		  echo:
+		    - {proto: tcp, address: 127.0.0.2, ports: [18080]}
+		    - {proto: tcp, address: "fd00:6967::2", ports: [18080]}
+		  other: [{proto: tcp, address: 127.0.0.3, ports: [18080]}]
+		users: {root: {name: root}, nobody: {name: nobody}}
+		processes: {a: {path: $dir/a, sha256: $sum}}
+		policies:
+		  - {process: a, user: root, destination: echo, action: allow}
+		  - {process: a, user: any, destination: other, action: allow}
+		  - {process: a, user: nobody, destination: other, action: deny}
 	YAML
 done
 python3 -u test/lab/listen.py &
@@ -62,6 +70,8 @@ all() {
 	connect 0 "$dir/a"
 	connect "$1" runuser -u nobody -- "$dir/a"
 	connect "$1" "$dir/unlisted"
+	connect 0 "$dir/a" -address 127.0.0.3:18080
+	connect "$1" runuser -u nobody -- "$dir/a" -address 127.0.0.3:18080
 	connect "$1" "$dir/a" -address 127.0.0.2:18079
 	connect "$1" setpriv --ruid "$(id -u nobody)" --euid 0 "$dir/a"
 	connect "$1" "$dir/unlisted" -address '[fd00:6967::2]:18080'
@@ -72,9 +82,10 @@ all() {
 # reported FILE MESSAGE: all of them are in the log
 reported() {
 	logged "$1" "msg=$2 user=nobody uid=[0-9]+ program=$dir/a|msg=$2 user=nobody uid=[0-9]+ program=a pid"
-	logged "$1" "msg=$2 user=root uid=0 program=(\"?$dir/)?unlisted .*target=127.0.0.2:18080 reason=\"no grant\""
+	logged "$1" "msg=$2 user=root uid=0 program=(\"?$dir/)?unlisted .*target=127.0.0.2:18080 reason=\"no policy\""
 	logged "$1" "msg=$2 .*target=127.0.0.2:18079 reason=port"
-	logged "$1" "msg=$2 .*target=\[fd00:6967::2\]:18080 reason=\"no grant\""
+	logged "$1" "msg=$2 user=nobody .*target=127.0.0.3:18080 reason=denied"
+	logged "$1" "msg=$2 .*target=\[fd00:6967::2\]:18080 reason=\"no policy\""
 	logged "$1" "msg=$2 .*target=\[fd00:6967::2\]:18079 reason=port"
 	logged "$1" "msg=$2 .*target=\[fd00:6967::2\]:18080 reason=\"not TCP\""
 	logged "$1" "msg=$2 user=nobody uid=[0-9]+ euid=0 .*reason=\"real and effective user differ\""
@@ -98,7 +109,7 @@ if grep 'msg=refused' "$dir/observe.log"; then exit 1; fi
 start enforce 'msg=enforcing '
 python3 -c 'import socket, time
 socket.socket().connect_ex(("127.0.0.2", 18080)); time.sleep(2)' &
-logged enforce "program=$python .*reason=\"no grant\""
+logged enforce "program=$python .*reason=\"no policy\""
 wait $!
 before="$(grep -c msg=refused "$dir/enforce.log")"
 count="$(python3 test/lab/flood.py)"

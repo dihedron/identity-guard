@@ -73,7 +73,7 @@ func expect(t *testing.T, out *bytes.Buffer, want ...string) {
 
 func TestReportsOnceAndThenTheCount(t *testing.T) {
 	f, r, out := try(false)
-	line := `level=WARN msg=refused user="" uid=4294967294 program=/usr/bin/curl pid=0 target=169.254.169.254:80 reason="no grant" count=`
+	line := `level=WARN msg=refused user="" uid=4294967294 program=/usr/bin/curl pid=0 target=169.254.169.254:80 reason="no policy" count=`
 
 	f.refuse(key(80), 1)
 	r.fresh(key(80))

@@ -27,13 +27,18 @@ for name in b unlisted; do install -m 0755 "$dir/a" "$dir/$name"; done
 for name in a b unlisted; do fsverity enable "$dir/$name"; done
 hash="$(sha256sum "$dir/a" | cut -d' ' -f1)"
 cat > "$dir/base.yaml" <<YAML
-destinations: {echo: {addresses: [127.0.0.2, "fd00:6967::2"], tcp: [18080]}}
-executables:
+destinations:
+  echo:
+    - {proto: tcp, address: 127.0.0.2, ports: [18080]}
+    - {proto: tcp, address: "fd00:6967::2", ports: [18080]}
+users: {root: {name: root}, nobody: {name: nobody}}
+processes:
   a: {path: "$dir/a", sha256: "$hash"}
   b: {path: "$dir/b", sha256: "$hash"}
-users:
-  root: {a: [echo], b: [echo]}
-  nobody: {b: [echo]}
+policies:
+  - {process: a, user: root, destination: echo, action: allow}
+  - {process: b, user: root, destination: echo, action: allow}
+  - {process: b, user: nobody, destination: echo, action: allow}
 YAML
 for mode in audit strict; do
   { cat "$dir/base.yaml"; echo "io_uring: {mode: $mode}"; } > "$dir/$mode.yaml"

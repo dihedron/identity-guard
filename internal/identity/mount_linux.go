@@ -14,7 +14,7 @@ import (
 )
 
 // checkDevice fails for a file on a file system, such as btrfs, where stat gives
-// another device number than the kernel has: a grant would never match there. The
+// another device number than the kernel has: a policy would never match there. The
 // number of the kernel would not do either, as such file systems have the same
 // inode number more than once.
 func checkDevice(f *os.File) error {
@@ -39,7 +39,7 @@ func checkDevice(f *os.File) error {
 		return err
 	}
 	if device != st.Dev {
-		return errors.New("its file system has more than one device number, as btrfs does, and grants do not work there: use another one, such as ext4")
+		return errors.New("its file system has more than one device number, as btrfs does, and policies do not work there: use another one, such as ext4")
 	}
 	return nil
 }

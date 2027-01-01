@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/netip"
 	"os/user"
 	"path/filepath"
@@ -57,6 +58,7 @@ type Place struct {
 	Proto   string `yaml:"proto"`
 	Address string `yaml:"address"`
 	Ports   Ports  `yaml:"ports"`
+	Local   bool   `yaml:"local"` // it is meant to be an address of this machine
 }
 
 // User is an account, by its name or its number.
@@ -424,38 +426,85 @@ func (u User) String() string {
 	return u.Name
 }
 
-// Resolve writes out the policies, with the numbers that the accounts of this
-// machine have for the users.
-func (c Config) Resolve() ([]Rule, error) {
-	return c.resolve(user.Lookup)
+// UIDs looks up the numbers of the users on this machine. Those that have none are
+// not in the result, and have an error instead.
+func (c Config) UIDs() (map[string]uint32, map[string]error) {
+	return c.uids(user.Lookup)
 }
 
-func (c Config) resolve(lookup func(string) (*user.User, error)) ([]Rule, error) {
-	uids := map[string]uint32{Any: AnyUser}
+func (c Config) uids(lookup func(string) (*user.User, error)) (map[string]uint32, map[string]error) {
+	uids, errs := map[string]uint32{}, map[string]error{}
 	seen := map[uint32]string{}
 	for _, name := range slices.Sorted(maps.Keys(c.Users)) {
 		uid, err := c.Users[name].number(lookup)
-		if err != nil {
-			return nil, fmt.Errorf("user %q: %w", name, err)
+		if other, ok := seen[uid]; err == nil && ok {
+			err = fmt.Errorf("%q has the UID %d, too", other, uid)
 		}
-		if other, ok := seen[uid]; ok {
-			return nil, fmt.Errorf("users %q and %q both have the UID %d", other, name, uid)
+		if err != nil {
+			errs[name] = fmt.Errorf("user %q: %w", name, err)
+			continue
 		}
 		seen[uid], uids[name] = name, uid
 	}
+	return uids, errs
+}
+
+// Without leaves out the policies for users and processes that are not known here.
+// To leave out one that denies would open something: then nobody is allowed to
+// reach its destination.
+func (c Config) Without(users, processes map[string]error) Config {
+	unknown := func(p Policy) bool { return users[p.User] != nil || processes[p.Process] != nil }
+	closed := map[string]bool{}
+	for _, p := range c.Policies {
+		if unknown(p) && p.Action == Deny {
+			closed[p.Destination] = true
+		}
+	}
+	c.Policies = slices.DeleteFunc(slices.Clone(c.Policies), func(p Policy) bool {
+		return unknown(p) || closed[p.Destination] && p.Action == Allow
+	})
+	return c
+}
+
+// WriteOut makes a rule of each policy, address and port, with the numbers of the users.
+func (c Config) WriteOut(uids map[string]uint32) []Rule {
 	var rules []Rule
 	for _, p := range c.Policies {
-		process := p.Process
+		process, uid := p.Process, uids[p.User]
 		if process == Any {
 			process = ""
 		}
+		if p.User == Any {
+			uid = AnyUser
+		}
 		for _, place := range c.Destinations[p.Destination] {
 			for _, port := range place.Ports.orZero() {
-				rules = append(rules, Rule{Process: process, UID: uids[p.User], Address: netip.MustParseAddr(place.Address), Port: port, Action: p.Action})
+				rules = append(rules, Rule{Process: process, UID: uid, Address: netip.MustParseAddr(place.Address), Port: port, Action: p.Action})
 			}
 		}
 	}
-	return rules, nil
+	return rules
+}
+
+// CheckLocal refuses to protect an address of this machine, unless the configuration
+// says that it is meant: it is the mistake that could lock somebody out. Own are the
+// addresses that the machine has.
+func (c Config) CheckLocal(own []net.Addr) error {
+	mine := map[netip.Addr]bool{}
+	for _, a := range own {
+		if prefix, err := netip.ParsePrefix(a.String()); err == nil {
+			mine[prefix.Addr()] = true
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Destinations)) {
+		for _, place := range c.Destinations[name] {
+			ip := netip.MustParseAddr(place.Address)
+			if !place.Local && (mine[ip] || ip.IsLoopback()) {
+				return fmt.Errorf("destination %q: %s is an address of this machine; if that is meant, add local: true", name, ip)
+			}
+		}
+	}
+	return nil
 }
 
 // number is the UID of an account.

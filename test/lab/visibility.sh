@@ -20,9 +20,9 @@ for mode in enforce observe; do
 		mode: $mode
 		destinations:
 		  echo:
-		    - {proto: tcp, address: 127.0.0.2, ports: [18080]}
+		    - {proto: tcp, address: 127.0.0.2, ports: [18080], local: true}
 		    - {proto: tcp, address: "fd00:6967::2", ports: [18080]}
-		  other: [{proto: tcp, address: 127.0.0.3, ports: [18080]}]
+		  other: [{proto: tcp, address: 127.0.0.3, ports: [18080], local: true}]
 		users: {root: {name: root}, nobody: {name: nobody}}
 		processes: {a: {path: $dir/a, sha256: $sum}}
 		policies:
@@ -120,4 +120,5 @@ lines="$(($(grep -c msg=refused "$dir/enforce.log") - before))"
 echo "FLOOD $count refusals, $lines lines"
 [[ "$count" -gt 10000 && "$lines" -le 30 ]]
 logged enforce "since_start=$((count + 2))\$"
+"$dir/guard" policy remove
 echo "Visibility test passed"

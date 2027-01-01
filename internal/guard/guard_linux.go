@@ -6,10 +6,14 @@ import (
 	"bytes"
 	"context"
 	_ "embed" // the compiled policy
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -26,15 +30,15 @@ import (
 //go:embed guard.bpf.o
 var object []byte
 
-// Key is what a policy is for: a program, by its inode, a user, an address and a
-// port. Like settings, it has the layout of the map in C.
+// Key is what a policy is for: a program, a user, an address and a port. Like
+// settings, it has the layout of the map in C.
 type Key struct {
-	Ino      uint64 // zero, with Dev, for any program
-	Dev      uint32
-	UID      uint32   // config.AnyUser for any
-	Address  [16]byte // IPv4 as ::ffff:a.b.c.d
+	File     identity.FileID // zero for any program
+	Address  [16]byte        // IPv4 as ::ffff:a.b.c.d
+	UID      uint32          // config.AnyUser for any
 	Port     uint32
 	Protocol uint32
+	_        uint32
 }
 
 const tcp = 6
@@ -50,47 +54,53 @@ const (
 
 type settings struct {
 	Observe uint32 // not zero: nothing is refused
+	_       uint32
+	Sum     [32]byte // of the configuration
 }
 
-// Verified holds the policies of a configuration, and its programs, which stay open
-// so that no other file can get their inodes.
+// Verified holds the policies of a configuration as the kernel takes them.
 type Verified struct {
-	Files []*os.File
-	Keys  map[Key]uint8 // what goes into the map of policies
+	config config.Config
+	keys   map[Key]uint8
+	paths  map[identity.FileID]string
+	files  []*os.File // open, so that no other file can get their inodes meanwhile
 }
 
-// Close closes the programs: only after the policy has ended.
+// Close closes the programs, when the policies are in the kernel.
 func (v *Verified) Close() {
-	for _, f := range v.Files {
+	for _, f := range v.files {
 		_ = f.Close()
 	}
 }
 
-// Verify resolves account names and validates every program.
-// No eBPF program is attached until every entry has passed.
-func Verify(c config.Config) (*Verified, error) {
-	rules, err := c.Resolve()
-	if err != nil {
-		return nil, err
-	}
-	v := &Verified{}
-	ids := map[string]identity.FileID{}
-	seen := map[identity.FileID]string{}
-	for id, spec := range c.Processes {
-		f, fid, err := identity.Verify(spec.Path, spec.SHA256)
+// Verify looks up the users and verifies every program. If one of them fails and
+// drop is nil, that is the end. Else drop gets the error, and the policies for this
+// user or program are left out, as config.Without says.
+func Verify(c config.Config, drop func(error)) (*Verified, error) {
+	uids, badUsers := c.UIDs()
+	v := &Verified{paths: map[identity.FileID]string{}}
+	ids, badProcesses := map[string]identity.FileID{}, map[string]error{}
+	for _, name := range slices.Sorted(maps.Keys(c.Processes)) {
+		p := c.Processes[name]
+		f, id, err := identity.Verify(p.Path, p.SHA256)
 		if err != nil {
-			v.Close()
-			return nil, fmt.Errorf("verify process %q: %w", id, err)
+			badProcesses[name] = fmt.Errorf("process %q: %w", name, err)
+			continue
 		}
-		v.Files = append(v.Files, f)
-		if previous, ok := seen[fid]; ok {
-			v.Close()
-			return nil, fmt.Errorf("processes %q and %q are the same inode", previous, id)
-		}
-		seen[fid] = id
-		ids[id] = fid
+		v.files = append(v.files, f)
+		v.paths[id], ids[name] = p.Path, id // one link each, so no two have the same
 	}
-	v.Keys = keys(rules, ids)
+	for _, bad := range []map[string]error{badUsers, badProcesses} {
+		for _, name := range slices.Sorted(maps.Keys(bad)) {
+			if drop == nil {
+				v.Close()
+				return nil, bad[name]
+			}
+			drop(bad[name])
+		}
+	}
+	v.config = c.Without(badUsers, badProcesses)
+	v.keys = keys(v.config.WriteOut(uids), ids)
 	return v, nil
 }
 
@@ -98,8 +108,7 @@ func Verify(c config.Config) (*Verified, error) {
 func keys(rules []config.Rule, ids map[string]identity.FileID) map[Key]uint8 {
 	out := map[Key]uint8{}
 	for _, r := range rules {
-		fid := ids[r.Process] // zero for any
-		k := Key{Ino: fid.Ino, Dev: fid.Dev, UID: r.UID, Address: r.Address.As16(), Protocol: tcp}
+		k := Key{File: ids[r.Process], UID: r.UID, Address: r.Address.As16(), Protocol: tcp}
 		one, some := uint8(allow), uint8(allowSome)
 		if r.Action == config.Deny {
 			one, some = deny, denySome
@@ -138,10 +147,9 @@ func Preflight() error {
 	return nil
 }
 
-// Guard is a policy that is in force.
+// Guard reports what the policies in force refuse.
 type Guard struct {
 	collection  *ebpf.Collection
-	links       []link.Link
 	mode        config.UringMode
 	observe     bool
 	uringReader *ringbuf.Reader
@@ -149,19 +157,12 @@ type Guard struct {
 	log         *slog.Logger
 }
 
-// Close takes the policy out of the kernel.
+// Close ends the reports. The policies stay in force.
 func (g *Guard) Close() error {
 	var errs []error
-	for i := len(g.links) - 1; i >= 0; i-- {
-		if err := g.links[i].Close(); err != nil {
-			errs = append(errs, err)
-		}
-	}
 	for _, reader := range []*ringbuf.Reader{g.uringReader, g.refusals} {
 		if reader != nil {
-			if err := reader.Close(); err != nil {
-				errs = append(errs, err)
-			}
+			errs = append(errs, reader.Close())
 		}
 	}
 	if g.collection != nil {
@@ -170,8 +171,7 @@ func (g *Guard) Close() error {
 	return errors.Join(errs...)
 }
 
-// Wait reports to the log until ctx is canceled. The policy is in force before it,
-// during it and after it, until Close.
+// Wait reports to the log until ctx is canceled.
 func (g *Guard) Wait(ctx context.Context) {
 	var wg sync.WaitGroup
 	if g.mode != config.UringCompatible {
@@ -182,17 +182,14 @@ func (g *Guard) Wait(ctx context.Context) {
 	wg.Wait()
 }
 
-// Attach loads the compiled policy and installs all hooks. The caller must keep both
-// the returned Guard and Verified alive and close Guard before Verified. What the
-// guard has to say while it runs goes to log.
-func Attach(c config.Config, v *Verified, log *slog.Logger) (_ *Guard, err error) {
-	if err := Preflight(); err != nil {
-		return nil, err
-	}
+// Install puts the policies into force in the place of those of before, without a
+// moment between them. They stay when the process ends. Sum is that of the
+// configuration, and the reports go to log.
+func (s *Sets) Install(v *Verified, sum [32]byte, log *slog.Logger) (_ *Guard, err error) {
 	if err := rlimit.RemoveMemlock(); err != nil {
 		return nil, fmt.Errorf("raise BPF memlock: %w", err)
 	}
-	g := &Guard{mode: c.IOUring.Mode, observe: c.Mode == config.Observe, log: log}
+	g := &Guard{mode: v.config.IOUring.Mode, observe: v.config.Mode == config.Observe, log: log}
 	defer func() {
 		if err != nil {
 			_ = g.Close()
@@ -202,78 +199,110 @@ func Attach(c config.Config, v *Verified, log *slog.Logger) (_ *Guard, err error
 	if err != nil {
 		return nil, fmt.Errorf("parse BPF object: %w", err)
 	}
-	names, err := selectPrograms(spec, c.IOUring.Mode)
+	names, err := selectPrograms(spec, g.mode)
 	if err != nil {
 		return nil, err
 	}
 	g.collection, err = ebpf.NewCollection(spec)
 	if err != nil {
-		return nil, fmt.Errorf("load BPF programs for io_uring mode %s (verifier; audit/strict require io_uring LSM hooks): %+v", c.IOUring.Mode, err)
+		return nil, fmt.Errorf("load BPF programs for io_uring mode %s (verifier; audit/strict require io_uring LSM hooks): %+v", g.mode, err)
 	}
-
-	settingsMap, protected, policies := g.collection.Maps["settings"], g.collection.Maps["protected"], g.collection.Maps["policies"]
-	var p settings
-	if g.observe {
-		p.Observe = 1
+	if err := g.fill(v, sum); err != nil {
+		return nil, err
 	}
-	if err := settingsMap.Put(uint32(0), p); err != nil {
-		return nil, fmt.Errorf("populate settings: %w", err)
-	}
-	for _, ip := range c.Addresses() {
-		if err := protected.Put(ip.As16(), uint8(1)); err != nil {
-			return nil, fmt.Errorf("populate protected map: %w", err)
-		}
-	}
-	for key, value := range v.Keys {
-		if err := policies.Put(key, value); err != nil {
-			return nil, fmt.Errorf("populate policies map: %w", err)
-		}
-	}
-	for _, m := range []*ebpf.Map{settingsMap, protected, policies} {
-		if err := m.Freeze(); err != nil {
-			return nil, fmt.Errorf("freeze policy map: %w", err)
-		}
-	}
-
+	// before the hooks, so that the log has the first refusal
 	g.refusals, err = ringbuf.NewReader(g.collection.Maps["refusal_events"])
 	if err != nil {
 		return nil, fmt.Errorf("open the reader of refusals: %w", err)
 	}
-
-	if c.IOUring.Mode != config.UringCompatible {
-		modeMap := g.collection.Maps["uring_mode"]
-		if modeMap == nil || g.collection.Maps["uring_stats"] == nil || g.collection.Maps["uring_events"] == nil {
-			return nil, fmt.Errorf("BPF object missing optional io_uring maps")
-		}
-		// Configure before any optional hook can run. Audit/strict cannot
-		// be silently downgraded and maps are immutable from userspace.
-		mode := uint32(uringAuditValue)
-		if c.IOUring.Mode == config.UringStrict {
-			mode = uringStrictValue
-		}
-		if err := modeMap.Put(uint32(0), mode); err != nil {
-			return nil, fmt.Errorf("configure io_uring mode: %w", err)
-		}
-		if err := modeMap.Freeze(); err != nil {
-			return nil, fmt.Errorf("freeze io_uring mode: %w", err)
-		}
+	if g.mode != config.UringCompatible {
 		g.uringReader, err = ringbuf.NewReader(g.collection.Maps["uring_events"])
 		if err != nil {
 			return nil, fmt.Errorf("open io_uring audit reader: %w", err)
 		}
 	}
-
-	// All selected links must be attached before reporting readiness.
-	for _, name := range names {
-		prog := g.collection.Programs[name]
-		if prog == nil {
-			return nil, fmt.Errorf("BPF program %s missing", name)
-		}
-		l, err := link.AttachLSM(link.LSMOptions{Program: prog})
-		if err != nil {
-			return nil, fmt.Errorf("attach %s: %w", name, err)
-		}
-		g.links = append(g.links, l)
+	if err := s.replace(log, func(dir string) error { return g.pin(dir, names, v.paths) }); err != nil {
+		return nil, err
 	}
 	return g, nil
+}
+
+// fill puts the policies into the maps, and freezes them: nothing can change a set
+// that is in force, and a change is a new one.
+func (g *Guard) fill(v *Verified, sum [32]byte) error {
+	m := g.collection.Maps
+	p := settings{Sum: sum}
+	if g.observe {
+		p.Observe = 1
+	}
+	if err := m["settings"].Put(uint32(0), p); err != nil {
+		return fmt.Errorf("populate settings: %w", err)
+	}
+	for _, ip := range v.config.Addresses() {
+		if err := m["protected"].Put(ip.As16(), uint8(1)); err != nil {
+			return fmt.Errorf("populate protected map: %w", err)
+		}
+	}
+	for key, value := range v.keys {
+		if err := m["policies"].Put(key, value); err != nil {
+			return fmt.Errorf("populate policies map: %w", err)
+		}
+	}
+	frozen := []string{"settings", "protected", "policies"}
+	if g.mode != config.UringCompatible {
+		mode := uint32(uringAuditValue)
+		if g.mode == config.UringStrict {
+			mode = uringStrictValue
+		}
+		if err := m["uring_mode"].Put(uint32(0), mode); err != nil {
+			return fmt.Errorf("configure io_uring mode: %w", err)
+		}
+		frozen = append(frozen, "uring_mode")
+	}
+	for _, name := range frozen {
+		if err := m[name].Freeze(); err != nil {
+			return fmt.Errorf("freeze the map %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// pathSize is the room for a path in the map of programs, which only "policy show" reads.
+const pathSize = 256
+
+// pin attaches the hooks, and gives them and the maps a name in dir: with it they
+// stay when the process ends.
+func (g *Guard) pin(dir string, hooks []string, paths map[identity.FileID]string) error {
+	programs, err := ebpf.NewMap(&ebpf.MapSpec{Name: "programs", Type: ebpf.Hash,
+		KeySize: uint32(binary.Size(identity.FileID{})), ValueSize: pathSize, MaxEntries: uint32(len(paths) + 1)}) //nolint:gosec // there are few
+	if err != nil {
+		return fmt.Errorf("make the map of programs: %w", err)
+	}
+	defer func() { _ = programs.Close() }()
+	for id, path := range paths {
+		var value [pathSize]byte
+		copy(value[:], path)
+		if err := programs.Put(id, value); err != nil {
+			return fmt.Errorf("populate the map of programs: %w", err)
+		}
+	}
+	if err := programs.Pin(filepath.Join(dir, mapPrefix+"programs")); err != nil {
+		return err
+	}
+	for name, m := range g.collection.Maps {
+		if err := m.Pin(filepath.Join(dir, mapPrefix+name)); err != nil {
+			return err
+		}
+	}
+	for _, name := range hooks {
+		l, err := link.AttachLSM(link.LSMOptions{Program: g.collection.Programs[name]})
+		if err != nil {
+			return fmt.Errorf("attach %s: %w", name, err)
+		}
+		err = l.Pin(filepath.Join(dir, linkPrefix+name))
+		if err := errors.Join(err, l.Close()); err != nil {
+			return fmt.Errorf("pin %s: %w", name, err)
+		}
+	}
+	return nil
 }

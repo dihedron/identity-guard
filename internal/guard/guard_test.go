@@ -20,7 +20,7 @@ func TestMapABI(t *testing.T) {
 	for name, c := range map[string]struct {
 		value any
 		want  int
-	}{"policy_key": {Key{}, 40}, "settings": {settings{}, 4}, "refusal_key": {refusalKey{}, 48}, "refusal": {refusal{}, 88}} {
+	}{"policy_key": {Key{}, 48}, "settings": {settings{}, 40}, "refusal_key": {refusalKey{}, 48}, "refusal": {refusal{}, 88}} {
 		if got := binary.Size(c.value); got != c.want {
 			t.Errorf("%s has %d bytes, and %d in C", name, got, c.want)
 		}
@@ -35,13 +35,13 @@ func TestKeys(t *testing.T) {
 		{UID: 7, Process: "a", Address: v6, Action: config.Allow},
 		{UID: config.AnyUser, Address: v4, Port: 80, Action: config.Deny},
 		{UID: config.AnyUser, Address: v6, Action: config.Deny},
-	}, map[string]identity.FileID{"a": {Ino: 5, Dev: 3}})
+	}, map[string]identity.FileID{"a": {Ino: 5, Dev: 3, Gen: 9}})
 	want := map[Key]uint8{}
 	add := func(k Key, ip netip.Addr, port uint32, value uint8) {
 		k.Address, k.Port, k.Protocol = ip.As16(), port, 6
 		want[k] = value
 	}
-	a, anyone := Key{Ino: 5, Dev: 3, UID: 7}, Key{UID: 1<<32 - 1}
+	a, anyone := Key{File: identity.FileID{Ino: 5, Dev: 3, Gen: 9}, UID: 7}, Key{UID: 1<<32 - 1}
 	add(a, v4, 0, allowSome)
 	add(a, v4, 80, allow)
 	add(a, v4, 81, allow)
@@ -68,12 +68,12 @@ func TestObjectABI(t *testing.T) {
 		key, value, max uint32
 		typ             ebpf.MapType
 	}{
-		"settings":       {4, 4, 1, ebpf.Array},
+		"settings":       {4, 40, 1, ebpf.Array},
 		"protected":      {16, 1, config.MaxAddresses, ebpf.Hash},
 		"refusals":       {48, 88, 4096, ebpf.LRUHash},
 		"refused":        {4, 8, 1, ebpf.Array},
 		"refusal_events": {0, 0, 65536, ebpf.RingBuf},
-		"policies":       {40, 1, 2 * config.MaxPolicies, ebpf.Hash},
+		"policies":       {48, 1, 2 * config.MaxPolicies, ebpf.Hash},
 		"uring_mode":     {4, 4, 1, ebpf.Array},
 		"uring_stats":    {4, 8, 3, ebpf.Array},
 		"uring_events":   {0, 0, 65536, ebpf.RingBuf},

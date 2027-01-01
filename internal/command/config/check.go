@@ -4,8 +4,11 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"os"
 
 	"github.com/jessevdk/go-flags"
@@ -25,19 +28,36 @@ type File struct {
 	Path string `short:"c" long:"config" default:"/etc/identity-guard/config.yaml" description:"The configuration: an absolute path, of files and directories that only root writes"`
 }
 
-// Load reads the configuration and verifies every user and program in it. The
-// caller closes what it returns, which keeps the programs open.
-func (f File) Load() (c config.Config, v *guard.Verified, err error) {
+// Read reads the configuration, and also returns its text. The text is nil if the
+// file cannot be read, and not if what it says is wrong.
+func (f File) Read() (config.Config, []byte, error) {
 	file, err := identity.OpenProtected(f.Path)
 	if err != nil {
-		return c, nil, fmt.Errorf("open the configuration: %w", err)
+		return config.Config{}, nil, fmt.Errorf("open the configuration: %w", err)
 	}
 	defer func() { _ = file.Close() }()
-	if c, err = config.Parse(file); err != nil {
-		return c, nil, fmt.Errorf("%s: %w", f.Path, err)
+	text, err := io.ReadAll(file)
+	if err != nil {
+		return config.Config{}, nil, fmt.Errorf("read the configuration: %w", err)
 	}
-	v, err = guard.Verify(c)
-	return c, v, err
+	c, err := config.Parse(bytes.NewReader(text))
+	if err != nil {
+		return c, text, fmt.Errorf("%s: %w", f.Path, err)
+	}
+	return c, text, nil
+}
+
+// Verify checks the configuration against this machine: its users, the programs and
+// its addresses. The caller closes what it returns.
+func Verify(c config.Config) (*guard.Verified, error) {
+	own, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, fmt.Errorf("find the addresses of this machine: %w", err)
+	}
+	if err := c.CheckLocal(own); err != nil {
+		return nil, err
+	}
+	return guard.Verify(c, nil)
 }
 
 // Check is the command that verifies the configuration and nothing else.
@@ -50,11 +70,15 @@ func (cmd *Check) Execute(args []string) error {
 	if err := NoArguments(args); err != nil {
 		return err
 	}
-	c, v, err := cmd.Load()
+	c, _, err := cmd.Read()
 	if err != nil {
 		return err
 	}
-	defer v.Close()
+	v, err := Verify(c)
+	if err != nil {
+		return err
+	}
+	v.Close()
 	if err := c.Table(os.Stdout); err != nil {
 		return fmt.Errorf("write the table: %w", err)
 	}

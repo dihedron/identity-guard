@@ -15,12 +15,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const fsVerityFlag = 0x00100000 // FS_VERITY_FL in linux/fs.h
+// The names in linux/fs.h, which x/sys does not have.
+const (
+	fsVerityFlag    = 0x00100000 // FS_VERITY_FL
+	ioctlGeneration = 0x80087601 // FS_IOC_GETVERSION, on machines with 64 bits
+)
 
 // FileID tells a file from every other one on the machine, as the kernel does.
 type FileID struct {
 	Ino uint64
 	Dev uint32 // kernel dev_t: 12-bit major, 20-bit minor
+	Gen uint32 // changes when the file system uses the inode again; only Verify sets it
 }
 
 // device turns the device number that stat gives into the one of the kernel.
@@ -95,7 +100,7 @@ func OpenProtected(path string) (*os.File, error) {
 }
 
 // Verify requires fs-verity before computing the ordinary SHA-256 of the entire
-// executable. The open fd is kept for the policy lifetime to prevent inode reuse.
+// executable. While the file is open, no other one can get its inode.
 func Verify(path, expected string) (*os.File, FileID, error) {
 	f, err := OpenProtected(path)
 	if err != nil {
@@ -135,7 +140,16 @@ func verify(f *os.File, expected string) (FileID, error) {
 	if err := checkDevice(f); err != nil {
 		return FileID{}, err
 	}
-	return ID(f)
+	id, err := ID(f)
+	if err != nil {
+		return id, err
+	}
+	gen, err := unix.IoctlGetUint32(int(f.Fd()), ioctlGeneration)
+	if err != nil {
+		return id, fmt.Errorf("its file system has no generation of an inode: use another one, such as ext4: %w", err)
+	}
+	id.Gen = gen
+	return id, nil
 }
 
 // checkSHA256 fails unless r has the checksum expected, in hexadecimal digits.

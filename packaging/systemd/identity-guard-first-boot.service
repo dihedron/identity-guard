@@ -1,0 +1,16 @@
+# For images of machines, where cloud-init has to ask the metadata service at the
+# first start. Off by default. Enable it beside identity-guard.service: a machine that
+# is new then starts identity-guard after cloud-init has its data, and until then the
+# addresses are open. At all later starts it does nothing.
+[Unit]
+Description=Starts identity-guard after cloud-init on a new machine
+Documentation=https://github.com/dihedron/identity-guard
+After=cloud-init.service cloud-init-network.service
+ConditionKernelCommandLine=!identity_guard=off
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl start identity-guard.service
+
+[Install]
+WantedBy=multi-user.target

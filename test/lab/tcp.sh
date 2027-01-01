@@ -33,16 +33,16 @@ hash="$(sha256sum "$dir/a" | cut -d' ' -f1)"
 cat > "$dir/config.yaml" <<YAML
 destinations:
   first:
-    - {proto: tcp, address: 127.0.0.2, ports: [18080]}
+    - {proto: tcp, address: 127.0.0.2, ports: [18080], local: true}
     - {proto: tcp, address: "fd00:6967::2", ports: [18080]}
     - {proto: tcp, address: "fe80::a9fe:a9fe", ports: [18080]}
   second:
-    - {proto: tcp, address: 127.0.0.3, ports: [18079, 18080]}
+    - {proto: tcp, address: 127.0.0.3, ports: [18079, 18080], local: true}
     - {proto: tcp, address: "fd00:6967::3", ports: [18079, 18080]}
-  closed: [{proto: tcp, address: 127.0.0.4, ports: any}]
-  shared: [{proto: tcp, address: 127.0.0.5, ports: [18080]}]
-  tool: [{proto: tcp, address: 127.0.0.6, ports: any}]
-  home: [{proto: tcp, address: 127.0.0.7, ports: [18079]}]
+  closed: [{proto: tcp, address: 127.0.0.4, ports: any, local: true}]
+  shared: [{proto: tcp, address: 127.0.0.5, ports: [18080], local: true}]
+  tool: [{proto: tcp, address: 127.0.0.6, ports: any, local: true}]
+  home: [{proto: tcp, address: 127.0.0.7, ports: [18079], local: true}]
 users:
   root: {uid: 0}
   nobody: {name: nobody}
@@ -179,6 +179,8 @@ for address in 127.0.0.2:18079 '[fd00:6967::2]:18079'; do
   denied root c -address "$address"
 done
 stop_guard
+denied root unlisted
+"$dir/guard" policy remove
 [[ "$("$dir/unlisted")" == CONNECTED ]]
 
 # What a connection to another address costs, in turns, so that both see the same
@@ -189,6 +191,7 @@ for _ in 1 2 3 4 5 6 7; do
   start_guard "$dir/config.yaml"
   with+=("$("$dir/unlisted" -measure)")
   stop_guard
+  "$dir/guard" policy remove 2>/dev/null
 done
 median() { printf '%s\n' "$@" | sort -n | sed -n "$((($# + 1) / 2))p"; }
 x="$(median "${without[@]}")" y="$(median "${with[@]}")"

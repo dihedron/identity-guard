@@ -2,6 +2,7 @@
 # What lab.sh runs as root inside the virtual machine: the tools, the build and
 # the suites. "inside.sh prepare" goes first: it adds bpf to the active LSMs where
 # the distribution leaves it out, and ends with status 10 if that takes a restart.
+# boot.sh comes last, in steps with a restart between them.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 HOME=/root PATH="$PATH:/usr/sbin:/opt/go/bin"
 cloud-init status --wait >/dev/null || true
@@ -29,7 +30,7 @@ CGO_ENABLED=0 go build -buildvcs=false -cover -coverpkg=./... -o build/identity-
 export GOCOVERDIR=/root/coverage
 mkdir -p "$GOCOVERDIR"
 bash test/lab/addresses.sh
-for suite in tcp io-uring visibility package; do
+for suite in tcp io-uring visibility persistence package; do
 	timeout 300 bash "test/lab/$suite.sh" >"/root/$suite.log" 2>&1 || { tail -n 30 "/root/$suite.log"; echo "$suite: failed"; exit 1; }
 	tail -n 1 "/root/$suite.log"
 done

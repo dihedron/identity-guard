@@ -27,12 +27,14 @@ struct address {
 
 // What a policy is for: a program, a user, an address and a port.
 struct policy_key {
-    __u64 ino; // zero, with the device, for any program
+    __u64 ino; // zero, with the next two, for any program
     __u32 dev;
-    __u32 uid; // MG_ANY_USER for any
+    __u32 gen; // changes when the file system uses the inode again
     struct address ip;
+    __u32 uid;  // MG_ANY_USER for any
     __u32 port; // host byte order
     __u32 protocol;
+    __u32 zero;
 };
 
 // No user has this number: the kernel uses it for "none".
@@ -47,6 +49,8 @@ struct policy_key {
 
 struct settings {
     __u32 observe; // not zero: report what would be refused, and let it through
+    __u32 zero;
+    __u8 sum[32]; // of the configuration, for "policy show"
 };
 
 // Why something is refused.
@@ -67,7 +71,7 @@ struct refusal_key {
     struct address ip; // zero if not known
     __u32 port;        // host byte order
     __u32 reason;
-    __u32 zero;
+    __u32 gen; // of the inode
 };
 
 struct refusal {
@@ -153,7 +157,8 @@ static __always_inline int identify(struct refusal_key *who, struct file **progr
         return NOT_KNOWN;
     unsigned long ino = 0;
     if (BPF_CORE_READ_INTO(&ino, inode, i_ino) ||
-        BPF_CORE_READ_INTO(&who->dev, inode, i_sb, s_dev) || !ino)
+        BPF_CORE_READ_INTO(&who->dev, inode, i_sb, s_dev) ||
+        BPF_CORE_READ_INTO(&who->gen, inode, i_generation) || !ino)
         return NOT_KNOWN;
     who->ino = ino;
     return 0;
@@ -244,6 +249,7 @@ static __noinline int authorized(struct endpoint *e)
         key.uid = users[user];
         key.ino = i & 1 ? who.ino : 0;
         key.dev = i & 1 ? who.dev : 0;
+        key.gen = i & 1 ? who.gen : 0;
         int found = action(&key, e->port);
         if (found == MG_DENY)
             return DENIED;

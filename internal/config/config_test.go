@@ -3,7 +3,9 @@ package config
 import (
 	"bytes"
 	_ "embed"
+	"errors"
 	"fmt"
+	"net"
 	"os/user"
 	"slices"
 	"strings"
@@ -44,15 +46,16 @@ func accounts(name string) (*user.User, error) {
 	return nil, user.UnknownUserError(name)
 }
 
-func TestResolveWritesOutThePolicies(t *testing.T) {
+func TestWriteOut(t *testing.T) {
 	c := parse(t, policy)
 	if c.Mode != Enforce || c.IOUring.Mode != UringCompatible {
 		t.Error("wrong defaults")
 	}
-	rules, err := c.resolve(accounts)
-	if err != nil {
-		t.Fatal(err)
+	uids, errs := c.uids(accounts)
+	if len(errs) > 0 {
+		t.Fatal(errs)
 	}
+	rules := c.WriteOut(uids)
 	var got []string
 	for _, r := range rules {
 		got = append(got, fmt.Sprintf("%s %q %d %s %d", r.Action, r.Process, r.UID, r.Address, r.Port))
@@ -77,8 +80,8 @@ func TestResolveWritesOutThePolicies(t *testing.T) {
 
 	// any process, at any port
 	c = parse(t, change(t, "{process: plugin, user: spire, destination: metadata", "{process: plugin, user: spire, destination: metadata, action: allow}\n  - {process: any, user: spire, destination: closed"))
-	if rules, err = c.resolve(accounts); err != nil || rules[2].Process != "" || rules[2].Port != 0 {
-		t.Errorf("%v, %v", rules, err)
+	if rules = c.WriteOut(uids); rules[2].Process != "" || rules[2].Port != 0 {
+		t.Errorf("%v", rules)
 	}
 }
 
@@ -185,17 +188,70 @@ func TestLimits(t *testing.T) {
 	}
 }
 
-func TestResolveFails(t *testing.T) {
+func TestUIDsFail(t *testing.T) {
 	c := parse(t, policy)
-	for i, lookup := range []func(string) (*user.User, error){
-		func(string) (*user.User, error) { return nil, fmt.Errorf("unknown account") },
-		func(string) (*user.User, error) { return &user.User{Uid: "not-an-id"}, nil },
-		func(string) (*user.User, error) { return &user.User{Uid: "4294967295"}, nil },
-		func(string) (*user.User, error) { return &user.User{Uid: "998"}, nil }, // that of backup
+	for want, lookup := range map[string]func(string) (*user.User, error){
+		"unknown account":          func(string) (*user.User, error) { return nil, errors.New("unknown account") },
+		"not-an-id":                func(string) (*user.User, error) { return &user.User{Uid: "not-an-id"}, nil },
+		"4294967295":               func(string) (*user.User, error) { return &user.User{Uid: "4294967295"}, nil },
+		`"backup" has the UID 998`: func(string) (*user.User, error) { return &user.User{Uid: "998"}, nil },
 	} {
-		if _, err := c.resolve(lookup); err == nil {
-			t.Errorf("case %d accepted", i)
+		uids, errs := c.uids(lookup)
+		if len(uids) != 1 || len(errs) != 1 || !strings.Contains(errs["spire"].Error(), want) {
+			t.Errorf("%v, %v, want %q", uids, errs, want)
 		}
+	}
+}
+
+func TestWithout(t *testing.T) {
+	c := parse(t, policy)
+	bad := errors.New("bad")
+	for name, test := range map[string]struct {
+		users, processes map[string]error
+		left             []string
+	}{
+		"nothing":        {nil, nil, []string{"plugin spire", "tool any", "tool backup"}},
+		"a user":         {map[string]error{"spire": bad}, nil, []string{"tool any", "tool backup"}},
+		"a program":      {nil, map[string]error{"plugin": bad}, []string{"tool any", "tool backup"}},
+		"who is denied":  {map[string]error{"backup": bad}, nil, []string{"plugin spire"}},
+		"what is denied": {nil, map[string]error{"tool": bad}, []string{"plugin spire"}},
+		"all at once":    {map[string]error{"spire": bad}, map[string]error{"tool": bad}, nil},
+	} {
+		got := c.Without(test.users, test.processes)
+		var left []string
+		for _, p := range got.Policies {
+			left = append(left, p.Process+" "+p.User)
+		}
+		if !slices.Equal(left, test.left) {
+			t.Errorf("%s: left %q, want %q", name, left, test.left)
+		}
+		if len(got.Addresses()) != 4 {
+			t.Errorf("%s: an address is open", name)
+		}
+	}
+	if len(c.Policies) != 3 {
+		t.Error("the configuration itself has changed")
+	}
+}
+
+func TestCheckLocal(t *testing.T) {
+	_, mine, err := net.ParseCIDR("192.0.2.0/24")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine.IP = net.ParseIP("192.0.2.1")
+	c := parse(t, policy)
+	if err := c.CheckLocal(nil); err != nil {
+		t.Errorf("no address is local: %v", err)
+	}
+	if err := c.CheckLocal([]net.Addr{mine}); err == nil || !strings.Contains(err.Error(), "local: true") {
+		t.Errorf("one of this machine: %v", err)
+	}
+	if err := parse(t, change(t, "192.0.2.1, ports: any", "192.0.2.1, ports: any, local: true")).CheckLocal([]net.Addr{mine}); err != nil {
+		t.Errorf("meant to be: %v", err)
+	}
+	if err := parse(t, change(t, "192.0.2.1", "127.3.3.3")).CheckLocal(nil); err == nil {
+		t.Error("the loopback was accepted")
 	}
 }
 

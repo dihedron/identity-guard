@@ -27,7 +27,7 @@ func FuzzParse(f *testing.F) {
 			t.Fatal(err)
 		}
 		// each policy has something to write out
-		if rules, err := c.resolve(accounts); err == nil && len(rules) < len(c.Policies) {
+		if len(c.WriteOut(nil)) < len(c.Policies) {
 			t.Fatal("a policy is lost")
 		}
 	})

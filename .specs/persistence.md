@@ -1,6 +1,6 @@
 # Stage 3: no gaps
 
-- **Status:** Approved, 2027-01-01 (stage 3)
+- **Status:** Approved and built, 2027-01-01 (stage 3). What needs an OpenStack is part of the acceptance before 0.1.0
 - **Related specs:** [roadmap.md](roadmap.md), [policies.md](policies.md), [visibility.md](visibility.md)
 
 ## 1. Goal
@@ -50,9 +50,9 @@ It asks the metadata service when the machine starts for the first time, and it 
 | Case | What to do |
 | --- | --- |
 | identity-guard is installed on a machine that runs, by `cloud-init` or by hand | Nothing: `cloud-init` has had its data |
-| The machine starts again | Nothing, as far as we know: for a machine that it knows by its number, `cloud-init` uses what it kept. To be tried on a real OpenStack before this is built |
+| The machine starts again | Nothing, as far as we know: for a machine that it knows by its number, `cloud-init` uses what it kept. Tried on an OpenStack with Ubuntu 24.04, before this was built: no request to the service, after a soft and a hard restart |
 | identity-guard is in the image, and the machine starts for the first time | Give the machine a configuration drive (`openstack server create --config-drive true`), from which `cloud-init` reads without the network |
-| The same, without such a drive | A file for systemd that comes with the package and is off by default: the policy set waits for `cloud-init` at the first start only. Until then the address is open, and the log says so |
+| The same, without such a drive | A unit of systemd, `identity-guard-first-boot`, that comes with the package and is off by default: the policy set waits for `cloud-init` at the first start only. Until then the address is open, and the log says so |
 
 What `cloud-init` leaves on the disk, and what is on the drive, is for root to read. The token for SPIRE on the drive is from the moment when the machine was made, and is not renewed. The plugin reads the service, as today.
 
@@ -65,7 +65,7 @@ A wrong policy set can only concern the addresses in the configuration. It can s
 3. If one cannot log in: the parameter `identity_guard=off` for the kernel, in the menu at boot. The service does not start then. This needs the console of the machine, as any repair of this kind.
 4. Removing the package takes the policy set away. An upgrade does not.
 
-The start refuses an address that the machine itself has, unless its line in `destinations` also says `local: true`. That is the mistake that could lock somebody out.
+The start refuses an address that the machine itself has, unless its line in `destinations` also says `local: true`. At boot the machine does not have its addresses yet, so only `config check` and a change see it. That is the mistake that could lock somebody out.
 
 Each of the four is tried in the lab.
 
@@ -91,4 +91,4 @@ Each of the four is tried in the lab.
 - The ways out of section 6.
 - On an OpenStack (DevStack): `cloud-init` at the first start and after a restart, with and without a drive, and the agent plugin of SPIRE.
 
-To be tried first, before the rest is built, on the oldest kernel that we support (Enterprise Linux 9): that the hooks can be pinned and two policy sets can be in force together.
+Tried first, on the oldest kernel that we support (Enterprise Linux 9, 5.14): the hooks can be pinned, two policy sets can be in force together, and when the last one is removed the address is open after an instant.

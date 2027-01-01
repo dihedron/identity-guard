@@ -13,7 +13,7 @@
 * **Other arguments:** run `make help` to get a list of available command line switches.
 
 ## Spec-Driven Development (SDD) Workflow
-1. **Never code blind:** All new features or non-trivial bug fixes must have an approved specification file in the `.specs/` directory before writing implementation code. Start from [identity-guard.md](.specs/identity-guard.md); what may come next is in [improvements.md](.specs/improvements.md).
+1. **Never code blind:** All new features or non-trivial bug fixes must have an approved specification file in the `.specs/` directory before writing implementation code. Start from [identity-guard.md](.specs/identity-guard.md); what may come next is in [roadmap.md](.specs/roadmap.md).
 2. **Plan first:** Always use Claude's `/plan` mode to review requirements against the codebase before editing files.
 3. **Threat Model:** Whenever developing a complex solution, check that there is a Threat Model in the spec, ask for one otherwise, and take it into account when designing the solution itself and writing the code.
 4. **Test-Driven Implementation:** Write unit or integration tests matching the acceptance criteria in the spec *before* writing the implementation code.

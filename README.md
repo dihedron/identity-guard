@@ -19,7 +19,7 @@ There is no proxy: an allowed program talks to the real service. The decision is
 
 ## Status
 
-Not released yet. The policy works on Debian 13 (kernel 6.12) and Ubuntu 24.04 (kernel 6.8): `make lab` tries it there.
+Not released yet: 0.1.0 comes when everything in the [roadmap](.specs/roadmap.md) is built and tested. The policy works on Debian 13 (kernel 6.12) and Ubuntu 24.04 (kernel 6.8): `make lab` tries it there.
 
 Known limits:
 
@@ -27,8 +27,6 @@ Known limits:
 - The policy is in force while the service runs: not before it starts, and not after it stops or fails.
 - Refusals are not reported. The program that is refused gets the error, and the log says nothing.
 - It does not hold back an administrator of the machine, and it is not a firewall. The manual says what it does not cover.
-
-[What to build next](.specs/improvements.md) is a proposal.
 
 ## Install
 

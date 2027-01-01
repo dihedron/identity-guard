@@ -10,8 +10,9 @@
 | 2b | A clearer configuration | Four lists: destinations, users, processes, and policies that allow or deny, with the word `any` ([policies.md](policies.md)) |
 | 3 | No gaps | ([persistence.md](persistence.md)) The policy stays in the kernel when the service stops, fails or starts again. A change goes into force without a gap. It is there before the network is, at boot. `policy show` and `policy remove` |
 | 4 | More systems, and an easier setup | ([systems.md](systems.md)) Ubuntu 26.04, Enterprise Linux 9 and 10 and arm64 in the lab. Programs that load shared libraries are refused, unless the configuration allows it. A module of sidera's library that installs it, seals the programs and writes the configuration |
-| 5 | Release 0.1.0 | The whole in a real lab, as below, and then the release |
-| Later | | UDP, and destinations that are open to everyone, for the clouds that have DNS and time at the address of the metadata service ([udp.md](udp.md)); metrics for Prometheus |
+| 4b | Names and time | ([udp.md](udp.md)) Policies for UDP, for the clouds that have DNS and time at the address of the metadata service |
+| 5 | Release 0.1.0 | ([acceptance.md](acceptance.md)) The whole in a real lab, as below, and then the release |
+| Later | | Metrics for Prometheus |
 
 ## What it is for
 
@@ -26,7 +27,7 @@ First of all an OpenStack: on each virtual machine the metadata service is close
 ## Before 0.1.0 is released
 
 - All suites pass on every system of stage 4, from the packages and not from a build on the machine.
-- Against a real metadata service, on virtual machines of an OpenStack: `cloud-init` and the agent work with their grants, over IPv4 and IPv6, and everything else is refused.
+- Against a real metadata service, on virtual machines of an OpenStack: the agent works with its policy, over IPv4 and IPv6, `cloud-init` works without one, and everything else is refused.
 - The machines are restarted, the service is killed and the packages are upgraded and removed while programs keep asking. No refused program gets through in any of these moments, except after a removal.
 - A run of a night with load and such faults: no refusal missing, no memory growing, and the cost for other network traffic measured.
 

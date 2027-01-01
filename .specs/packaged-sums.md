@@ -1,6 +1,6 @@
 # Stage 4d: programs that a package updates
 
-- **Status:** Proposed, 2027-01-01. Nothing of it is built
+- **Status:** Approved, 2027-01-01. Not built yet
 - **Related specs:** [roadmap.md](roadmap.md), [policies.md](policies.md), [persistence.md](persistence.md), [write-protection.md](write-protection.md)
 
 ## 1. Goal

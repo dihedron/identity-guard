@@ -7,22 +7,22 @@ import (
 	"crypto/subtle"
 	"debug/elf"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"unsafe"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
 
-// The names in linux/fs.h, which x/sys does not have.
-const (
-	fsVerityFlag    = 0x00100000 // FS_VERITY_FL
-	ioctlGeneration = 0x80087601 // FS_IOC_GETVERSION, on machines with 64 bits
-)
+// ioctlGeneration is FS_IOC_GETVERSION of linux/fs.h, on machines with 64 bits. x/sys
+// does not have it.
+const ioctlGeneration = 0x80087601
 
 // FileID tells a file from every other one on the machine, as the kernel does.
 type FileID struct {
@@ -102,9 +102,9 @@ func OpenProtected(path string) (*os.File, error) {
 	return nil, fmt.Errorf("invalid file path")
 }
 
-// Verify checks that the program has the sum expected and is sealed with fs-verity, so
-// that it keeps it. It also fails unless dynamic says whether the program loads shared
-// libraries. While the file is open, no other one can get its inode.
+// Verify checks that the program has the sum expected, and that nobody has it open for
+// writing. It also fails unless dynamic says whether the program loads shared libraries.
+// While the file is open, no other one can get its inode.
 func Verify(path, expected string, dynamic bool) (*os.File, FileID, error) {
 	f, err := OpenProtected(path)
 	if err != nil {
@@ -124,26 +124,45 @@ func verify(f *os.File, expected string, dynamic bool) (FileID, error) {
 	if err != nil {
 		return p.id, err
 	}
-	if !p.sealed {
-		return p.id, fmt.Errorf("it is not sealed with fs-verity: run identity-guard process seal")
-	}
 	if p.dynamic && !dynamic {
 		return p.id, fmt.Errorf("it loads shared libraries, which nobody verifies: use one that is linked statically, or accept it with dynamic: true")
 	}
 	if dynamic && !p.dynamic {
 		return p.id, fmt.Errorf("it loads no shared libraries: take out dynamic: true")
 	}
-	return p.id, checkSHA256(f, expected)
+	return p.id, Unchanged(f, expected)
+}
+
+// Unchanged fails if somebody has the file open for writing, or has it in memory to write
+// there, or if its sum is not the one expected. Where nobody can begin to write any more,
+// what it says stays true.
+func Unchanged(f *os.File, expected string) error {
+	// The kernel gives this lease only if nobody can write at the moment. Somebody who tries
+	// to, and is refused, counts as well for an instant: so it asks again for a while.
+	_, err := unix.FcntlInt(f.Fd(), unix.F_SETLEASE, unix.F_RDLCK)
+	for end := time.Now().Add(time.Second); errors.Is(err, unix.EAGAIN) && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+		_, err = unix.FcntlInt(f.Fd(), unix.F_SETLEASE, unix.F_RDLCK)
+	}
+	if errors.Is(err, unix.EAGAIN) {
+		return errors.New("somebody has it open for writing")
+	}
+	if err == nil {
+		_, err = unix.FcntlInt(f.Fd(), unix.F_SETLEASE, unix.F_UNLCK)
+	}
+	if err != nil {
+		return fmt.Errorf("find out whether somebody writes it: %w", err)
+	}
+	return checkSHA256(io.NewSectionReader(f, 0, math.MaxInt64), expected)
 }
 
 // program is what inspect finds out about a file.
 type program struct {
 	id      FileID
-	sealed  bool // with fs-verity
 	dynamic bool // it loads shared libraries
 }
 
-// inspect fails for a file that no policy can be for, sealed or not.
+// inspect fails for a file that no policy can be for, whatever its sum.
 func inspect(f *os.File) (program, error) {
 	var p program
 	var st unix.Stat_t
@@ -157,21 +176,35 @@ func inspect(f *os.File) (program, error) {
 	if p.dynamic, err = loadsLibraries(f); err != nil {
 		return p, err
 	}
-	if err := checkDevice(f); err != nil {
+	if err := checkFileSystem(f); err != nil {
 		return p, err
 	}
 	if p.id, err = ID(f); err != nil {
 		return p, err
 	}
 	if p.id.Gen, err = unix.IoctlGetUint32(int(f.Fd()), ioctlGeneration); err != nil {
-		return p, fmt.Errorf("its file system has no generation of an inode: use another one, such as ext4: %w", err)
+		return p, fmt.Errorf("read the generation of its inode: %w", err)
 	}
-	flags, err := unix.IoctlGetInt(int(f.Fd()), unix.FS_IOC_GETFLAGS)
-	if err != nil {
-		return p, fmt.Errorf("find out whether it is sealed: %w", err)
-	}
-	p.sealed = flags&fsVerityFlag != 0
 	return p, nil
+}
+
+// checkFileSystem fails unless the file is on ext4 or XFS. There stat gives the device
+// number that the kernel has, and each use of an inode has a number of its own, so that a
+// policy is for one file and no other. btrfs has neither, and elsewhere nobody tried.
+func checkFileSystem(f *os.File) error {
+	var st unix.Statfs_t
+	if err := unix.Fstatfs(int(f.Fd()), &st); err != nil {
+		return fmt.Errorf("find its file system: %w", err)
+	}
+	return supported(int64(st.Type))
+}
+
+// supported says whether programs can be on a file system with this number.
+func supported(magic int64) error {
+	if magic == unix.EXT4_SUPER_MAGIC || magic == unix.XFS_SUPER_MAGIC {
+		return nil
+	}
+	return errors.New("its file system is neither ext4 nor XFS, and policies work only there")
 }
 
 // loadsLibraries says whether a program names an interpreter: the kernel starts that
@@ -186,55 +219,6 @@ func loadsLibraries(r io.ReaderAt) (bool, error) {
 		return false, fmt.Errorf("read its ELF header: %w", err)
 	}
 	return slices.ContainsFunc(file.Progs, func(p *elf.Prog) bool { return p.Type == elf.PT_INTERP }), nil
-}
-
-// Seal seals a program with fs-verity, if it is not yet, after the same checks as
-// Verify. It returns the sum of the file, and whether it loads shared libraries.
-// Nobody can undo it: a sealed file can only be replaced.
-func Seal(path string) (sum string, dynamic bool, err error) {
-	f, err := OpenProtected(path)
-	if err != nil {
-		return "", false, err
-	}
-	defer func() { _ = f.Close() }()
-	p, err := inspect(f)
-	if err == nil && !p.sealed {
-		err = seal(f)
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("%s: %w", path, err)
-	}
-	h := sha256.New() // only now the content cannot change
-	if _, err := io.Copy(h, f); err != nil {
-		return "", false, fmt.Errorf("read %s: %w", path, err)
-	}
-	return hex.EncodeToString(h.Sum(nil)), p.dynamic, nil
-}
-
-// seal switches fs-verity on for a file.
-func seal(f *os.File) error {
-	arg := unix.FsverityEnableArg{Version: 1, Hash_algorithm: unix.FS_VERITY_HASH_ALG_SHA256, Block_size: 4096}
-	// #nosec G103 -- the kernel takes the argument by its address
-	_, _, errno := unix.Syscall(unix.SYS_IOCTL, f.Fd(), unix.FS_IOC_ENABLE_VERITY, uintptr(unsafe.Pointer(&arg)))
-	if errno == 0 || errno == unix.EEXIST {
-		return nil
-	}
-	return sealError(errno)
-}
-
-// sealError says what to do about an error of the kernel.
-func sealError(errno unix.Errno) error {
-	switch errno {
-	case unix.EOPNOTSUPP:
-		return fmt.Errorf("fs-verity is not switched on for its file system: on ext4, run tune2fs -O verity on the device: %w", errno)
-	case unix.ENOTTY:
-		return fmt.Errorf("its file system has no fs-verity, as XFS: put the program on another one, such as ext4: %w", errno)
-	case unix.EINVAL:
-		return fmt.Errorf("fs-verity needs a file system with blocks of 4 KiB, which mkfs.ext4 makes with -b 4096: %w", errno)
-	case unix.ETXTBSY:
-		return fmt.Errorf("somebody has it open for writing: %w", errno)
-	}
-	return fmt.Errorf("switch on fs-verity: %w", errno)
 }
 
 // checkSHA256 fails unless r has the checksum expected, in hexadecimal digits.

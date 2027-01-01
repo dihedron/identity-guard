@@ -14,7 +14,6 @@ trap cleanup EXIT
 install -m 0755 build/identity-guard "$dir/guard"
 install -m 0755 build/client "$dir/a"
 for name in b unlisted; do install -m 0755 "$dir/a" "$dir/$name"; done
-for name in a b; do build/identity-guard process seal "$dir/$name"; done
 sum="$(sha256sum "$dir/a" | cut -d' ' -f1)"
 # config FILE SUM PORTS: the sum is that of b
 config() {

@@ -47,7 +47,9 @@ func (cmd *Start) Execute(args []string) error {
 	if err != nil {
 		return fmt.Errorf("look for policies that are in force: %w", err)
 	}
-	c, text, v, err := choose(cmd.File, command.File{Path: lastGood}, before)
+	// what is wrong loses its policies at boot, and is the end of a change
+	leaveOut := func(err error) { slog.Error("its policies are left out", "error", err) }
+	c, text, v, err := choose(cmd.File, command.File{Path: lastGood}, before, leaveOut)
 	if err != nil {
 		return err
 	}
@@ -55,7 +57,11 @@ func (cmd *Start) Execute(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	g, err := sets.Install(v, sha256.Sum256(text), slog.Default())
+	var drop func(error)
+	if !before {
+		drop = leaveOut
+	}
+	g, err := sets.Install(v, sha256.Sum256(text), drop, slog.Default())
 	if err != nil {
 		if before {
 			err = fmt.Errorf("%w (the policies of before stay in force)", err)
@@ -79,8 +85,8 @@ func (cmd *Start) Execute(args []string) error {
 // choose reads and verifies the configuration. If policies are in force already, all
 // of it has to be right, as they can stay. If not, as at boot, an address must not
 // be open because of a mistake: then last is read if file is wrong, and users and
-// programs that are wrong only lose their policies.
-func choose(file, last command.File, inForce bool) (config.Config, []byte, *guard.Verified, error) {
+// programs that are wrong only lose their policies, and leaveOut gets the errors.
+func choose(file, last command.File, inForce bool, leaveOut func(error)) (config.Config, []byte, *guard.Verified, error) {
 	c, text, err := file.Read()
 	if err == nil {
 		v, problem := command.Verify(c)
@@ -105,9 +111,7 @@ func choose(file, last command.File, inForce bool) (config.Config, []byte, *guar
 	if err != nil {
 		slog.Error("the configuration is not right for this machine: what can be in force will be", "error", err)
 	}
-	v, err := guard.Verify(c, func(err error) {
-		slog.Error("its policies are left out", "error", err)
-	})
+	v, err := guard.Verify(c, leaveOut)
 	return c, text, v, err
 }
 

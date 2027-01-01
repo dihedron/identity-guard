@@ -29,9 +29,9 @@ Copyright © 2027 Andrea Funtò. identity-guard is under the AGPL-3.0. Its part 
 
 === What the machine needs
 
-* Linux 6.1 or later, or Enterprise Linux 9, on x86-64 or arm64, with the types of the kernel in `/sys/kernel/btf/vmlinux`.
+* Linux 6.1 or later, or Enterprise Linux 8 or 9, on x86-64 or arm64, with the types of the kernel in `/sys/kernel/btf/vmlinux`.
 * `bpf` among the active security modules.
-* A file system with fs-verity for the programs that get access, such as ext4 or f2fs. It also has to number the generations of its inodes, as these two do. btrfs does not do: it has more than one device number, and the program says so at the start.
+* The programs that get access on ext4 or XFS. Other file systems, such as btrfs or one on the network, do not tell files apart in the way that a policy needs, or were not tried, and are refused at the start.
 * Users in `/etc/passwd`. Those of a directory service are not found.
 
 [source,bash]
@@ -50,31 +50,7 @@ GRUB_CMDLINE_LINUX="lsm=lockdown,capability,landlock,yama,apparmor,bpf"
 
 Keep the modules that your machine already has: one that is not in the list is off.
 
-On ext4, fs-verity is a feature that you switch on once for the file system. Kernels older than that feature then mount it read-only, and GRUB has to know it if `/boot` is on it: try it on a copy of the machine first.
-
-[source,bash]
-----
-sudo tune2fs -O verity "$(findmnt -no SOURCE /)"
-----
-
-==== Enterprise Linux
-
-Enterprise Linux has XFS after an installation, and XFS has no fs-verity there. Give the programs a small ext4 in a file, which the machine mounts at each start:
-
-[source,bash]
-----
-sudo truncate -s 64M /var/lib/metadata-clients.img
-sudo mkfs.ext4 -b 4096 -O verity /var/lib/metadata-clients.img
-sudo mkdir /opt/metadata-clients
-echo '/var/lib/metadata-clients.img /opt/metadata-clients ext4 loop,nodev,nosuid 0 2' | sudo tee -a /etc/fstab
-sudo systemctl daemon-reload
-sudo mount /opt/metadata-clients
-sudo restorecon -R /opt/metadata-clients
-----
-
-Do not leave out `-b 4096`: for a small file `mkfs.ext4` takes blocks of 1 KiB, and then no program can be sealed. The same works on any other system without fs-verity.
-
-SELinux can stay as it is. identity-guard brings no policy for it, and runs as `unconfined_service_t`.
+On Enterprise Linux, SELinux can stay as it is. identity-guard brings no policy for it, and runs as `unconfined_service_t`.
 
 === Who uses the service today
 
@@ -84,26 +60,26 @@ A policy is for a program in the ELF format. For a script the program is the int
 
 === The programs
 
-Each program gets a directory and a file that only root can write, and is then sealed with fs-verity. Nobody can change a sealed file, not even root; it can only be replaced, and no policy allows the replacement.
+A program can stay where its package put it, if the file and every directory above it belong to root and nobody else can write them. One that comes without a package gets a directory of its own:
 
 [source,bash]
 ----
-sudo install -d -o root -g root -m 0755 /opt/metadata-clients
-sudo install -o root -g root -m 0755 agent /opt/metadata-clients/agent
-sudo identity-guard process seal /opt/metadata-clients/agent
+sudo install -d -o root -g root -m 0755 /opt/identity-guard
+sudo install -o root -g root -m 0755 agent /opt/identity-guard/agent
+sha256sum /opt/identity-guard/agent
 ----
 
-The last command prints the line for the configuration:
+Its line in `processes` has the path and the sum:
 
 ----
-agent: {path: /opt/metadata-clients/agent, sha256: "3f0c..."}
+agent: {path: /opt/identity-guard/agent, sha256: "3f0c..."}
 ----
 
-It refuses what the start would refuse: symbolic links, files with a second hard link, setuid and setgid files, scripts, and directories that others can write. To seal a file again is no error. To undo it is not possible: replace the file with `install` or `mv`, and seal the new one.
+Symbolic links, files with a second hard link, setuid and setgid files, and scripts are refused.
 
-If you use `fsverity enable` instead, take the sum that `sha256sum` prints, and not the digest of `fsverity`.
+As long as the policies are in force, nobody can write into the file of such a program, not even root: the sum has to stay true. The file can be replaced, as `apt`, `dnf`, `install` and `mv` do. The new one is another file, and no policy is for it until its sum is in the configuration and the service was started again. `cp` over the existing file writes into it, and fails with "Operation not permitted".
 
-Take programs that are linked statically. The others load shared libraries, which nobody verifies, and are refused. If there is no other way, accept it in the line of the program, with `dynamic: true`. The log then has a warning at every start.
+ The others load shared libraries, which nobody verifies, and are refused. If there is no other way, accept it in the line of the program, with `dynamic: true`. The log then has a warning at every start.
 
 === The addresses
 
@@ -298,9 +274,9 @@ sudo -u nobody curl http://169.254.169.254/
 
 === Changing a policy or a program
 
-The configuration and the programs are read at the start, so every change needs a restart of the service. A new version of a program is a new file, with its own seal and its own sum:
+The configuration and the programs are read at the start, so every change needs a restart of the service. A new version of a program is a new file, with its own sum:
 
-. Install the new file beside the old one, and seal it.
+. Install the new file, with the package manager, `install` or `mv`. From here on the program is refused, if the new file took the path of the old one. To avoid that, put it beside the old one.
 . Put its path and its sum into the configuration.
 . Run `identity-guard config check`.
 . Run `systemctl restart identity-guard`.
@@ -362,6 +338,8 @@ Policies only concern the addresses in the configuration. A mistake there can st
 . If you cannot log in, add `identity_guard=off` to the parameters of the kernel, in the menu at boot. The service does not start then.
 . Removing the package takes the policies out of the kernel, too.
 
+With each of them the programs can be written again, too.
+
 === When a program is refused
 
 It gets the error `EPERM`, "Operation not permitted", and the log has a line with the user, the program, the target and the reason:
@@ -373,6 +351,7 @@ level=WARN msg=refused user=www-data uid=33 program=/usr/bin/curl pid=4211 targe
 `no policy`:: This user may not reach this address with this program over this protocol. Names that can no longer be looked up are a sign of it, with `protocol=udp` and port 53: see <<The addresses>>. If you think that it may: a copy is another file, and so is the version that an update installed after the start. If the program starts another one that makes the connection, that one needs the policy.
 `port`:: This user may reach the address with this program, but at another port.
 `protocol`:: Nobody may reach a protected address with anything but TCP and UDP. The field `protocol` has the number, which is 1 for `ping`.
+`write`:: Somebody tried to write into the file of a program that has a policy. `target` is this file. Replace it instead: see <<The programs>>.
 `real and effective user differ`:: Both have to be the user in the policy, unless it is for any user.
 `denied`:: A policy with the action `deny` is for this user and this program.
 `not known`:: The kernel could not tell who asks, or for what.
@@ -402,7 +381,6 @@ Programs can hand their input and output to the kernel with io_uring. The checks
 `identity-guard config check [-c FILE]`:: Checks the configuration, the users and the programs, prints who may reach what, and loads nothing. Needs root.
 `identity-guard policy show [-c FILE]`:: Shows what is in force. Needs root.
 `identity-guard policy remove`:: Takes the policies out of the kernel. What they protect is open to everyone then. The service has to be stopped first.
-`identity-guard process seal FILE`:: Seals a program with fs-verity, after the checks of the start, and prints its line for `processes`. Needs root.
 `identity-guard service start [-c FILE]`:: Puts the policies into force and reports refusals until `SIGINT` or `SIGTERM`. The policies stay. This is what the unit of systemd runs.
 `identity-guard version [-v] [-u]`:: Prints the version. `-v` adds the build, and `-u` asks GitHub for a newer release.
 
@@ -414,7 +392,7 @@ The exit status is 0 for success, 1 for a failure and 3 for a wrong command line
 
 The *loader* is a program in Go. It reads the configuration, verifies the programs, loads the policies into the kernel and then waits. It never sees a connection.
 
-The *other half* is a set of small eBPF programs in C, attached to the security hooks of the kernel, where SELinux and AppArmor have theirs. It makes each decision, and it has two tables to do so: the protected addresses, and the policies. Both are frozen before the hooks are attached: nothing changes them any more, and a change of the configuration makes new ones. They and the hooks have names in `/sys/fs/bpf/identity-guard`, and this keeps them in the kernel without the loader. It is compiled into the program, so that the two always fit together. Two more tables hold what was refused, for the log; the decision does not depend on them.
+The *other half* is a set of small eBPF programs in C, attached to the security hooks of the kernel, where SELinux and AppArmor have theirs. It makes each decision, and it has three tables to do so: the protected addresses, the policies, and the programs that nobody may write. They are frozen before the hooks for connections are attached: nothing changes them any more, and a change of the configuration makes new ones. They and the hooks have names in `/sys/fs/bpf/identity-guard`, and this keeps them in the kernel without the loader. It is compiled into the program, so that the two always fit together. Two more tables hold what was refused, for the log; the decision does not depend on them.
 
 === A decision
 
@@ -436,13 +414,23 @@ If the kernel cannot tell one of these, the answer is no. If another security mo
 | `socket_recvmsg` | It receives
 | `file_receive` | It gets an open socket from another process
 | `file_permission` | It reads or writes a socket as a file, also with `sendfile` and `splice`
+| `file_open` | Somebody opens a file for writing: refused if it is one of the programs
+| `path_truncate` | Somebody cuts a file: the same
 |===
 
 The process that acts is the one that is checked, and not the one that opened the connection. Connections from before the start are checked as well.
 
 === Why a file can be trusted
 
-The sum in the configuration is compared once, at the start. fs-verity then guarantees that the content stays the same. If the file is deleted, its inode can go to another one, but then with another generation, which is a part of each policy. The configuration and the programs have to be in directories that only root can write.
+The sum is compared at each start, and the content stays the same from then on. The order sees to that:
+
+. The kernel refuses to open the programs for writing.
+. identity-guard asks the kernel whether somebody still has one of them open for writing. If so, this program gets no policies at boot, and a change fails.
+. It computes the sums, and only then do the policies come into force.
+
+The kernel goes on refusing when the service stops. In `mode: observe` a write is let through, and the log says so. What this does not see is a change of the disk itself, past the file system, which only root can make: the next start finds it.
+
+If the file is deleted, its inode can go to another one, but then with another generation, which is a part of each policy. The configuration and the programs have to be in directories that only root can write.
 
 === What it does not cover
 

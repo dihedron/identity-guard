@@ -33,7 +33,7 @@ Today a protected address is open to everyone at four moments: at boot until the
 
 Today the service keeps each program open, so that its inode cannot go to another file. Without the process nobody does. So the key of a policy also gets the generation of the inode, a number that the file system changes whenever it uses an inode again. If a program is deleted or replaced, its policy ends with it.
 
-This needs a file system that has such numbers. ext4 and f2fs do, and they are the ones with fs-verity that we support. The start fails on another one.
+This needs a file system that has such numbers. ext4 and XFS do, and the start fails on another one ([write-protection.md](write-protection.md)).
 
 ## 5. At boot
 

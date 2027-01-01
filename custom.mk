@@ -20,27 +20,23 @@ lint: ## check that the code is clean (gofmt, go vet, golangci-lint); every buil
 	@golangci-lint version 2>/dev/null | grep -q "version $(GOLANGCI_LINT_VERSION)\." || echo "warning: golangci-lint is not v$(GOLANGCI_LINT_VERSION), which CI runs: its findings may differ" >&2
 	@golangci-lint run ./...
 
+# BPF_CLANG is the compiler of the policy. The same one gives the same bytes, and
+# CI compares them with what is in Git: change it together with the object.
+BPF_CLANG := silkeh/clang:20@sha256:10854c9a1b4b8fa550b7c2261d298d9d078f5b89aebd50e7576d8599419cbbfd
+BPF_OBJECT := internal/guard/guard.bpf.o
+
 .PHONY: bpf
-bpf: build/guard.bpf.o ## compile the policy into build/guard.bpf.o (needs clang, bpftool and the headers of libbpf)
+bpf: ## compile the policy in a container into internal/guard/guard.bpf.o, which the program embeds
+	@$(CONTAINER) run --rm --user "$$(id -u):$$(id -g)" --network none -v "$(CURDIR)":/repo -w /repo $(BPF_CLANG) sh -ec '\
+		clang -O2 -g -target bpfel -mcpu=v3 -ffile-prefix-map=/repo=. -isystem bpf/libbpf -Wall -Werror -c bpf/guard.bpf.c -o $(BPF_OBJECT); \
+		llvm-strip -g $(BPF_OBJECT)'
 
-# the types of the kernel: of this one, as the object adapts itself to the kernel
-# that loads it (CO-RE)
-build/vmlinux.h:
-	@mkdir -p build
-	@bpftool btf dump file /sys/kernel/btf/vmlinux format c > $@.tmp
-	@mv $@.tmp $@
-
-build/guard.bpf.o: bpf/guard.bpf.c build/vmlinux.h
-	@clang -O2 -g -target bpfel -D__TARGET_ARCH_$(BPF_ARCH) -isystem build -Wall -Werror -c $< -o $@
-
-BPF_ARCH := $(shell uname -m | sed -e 's/x86_64/x86/' -e 's/aarch64/arm64/')
-
-.PHONY: test-bpf
-test-bpf: bpf ## check that the compiled policy and the loader agree (no privileges needed)
-	@IG_BPF_OBJECT="$(CURDIR)/build/guard.bpf.o" go test -count=1 ./internal/guard
+.PHONY: check-bpf
+check-bpf: bpf ## fail if the policy in Git is not what its source gives
+	@git diff --exit-code --stat -- $(BPF_OBJECT) || { echo "$(BPF_OBJECT) is not what bpf/ gives: run make bpf and commit it" >&2; exit 1; }
 
 .PHONY: lab
-lab: ## run the policy for real on a virtual machine made for it and deleted afterwards (test/lab, needs LXD)
+lab: snapshot ## run the policy for real on virtual machines made for it and deleted afterwards (test/lab, needs LXD)
 	@test/lab/lab.sh
 
 .PHONY: compile
@@ -52,10 +48,10 @@ test: ## run the tests with coverage and the race detector, as CI does (coverage
 	@go tool cover -func=coverage.txt | tail -1
 
 .PHONY: snapshot
-snapshot: lint bpf go-snapshot ## build the archives and packages for Linux into dist/ (checksums signed if GPG_FINGERPRINT is set)
+snapshot: lint go-snapshot ## build the archives and packages for Linux into dist/ (checksums signed if GPG_FINGERPRINT is set)
 
 .PHONY: release
-release: lint test-bpf ## build a release version (requires a valid tag and the signing key) and publish it
+release: lint check-bpf ## build a release version (requires a valid tag and the signing key) and publish it
 	@test -n "$(GPG_FINGERPRINT)" || { echo "a release must be signed: set GPG_FINGERPRINT" >&2; exit 1; }
 	@DOCS_VERSION="$$(git describe --tags --exact-match)" docs/build.sh
 	@$(MAKE) --no-print-directory go-release

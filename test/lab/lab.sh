@@ -8,6 +8,8 @@
 # An image needs cloud-init, apt and GRUB. The listeners of the tests are on the loopback of the machine: no real metadata
 # service is asked. The logs are in build/lab.
 #
+# It takes the deb of amd64 from dist: "make lab" makes it first.
+#
 # LXD_PROJECT, LXD_NETWORK and LXD_POOL say where the machines go (default: those
 # of the profile "default"). KEEP=1 leaves the machines there, to look at them.
 set -euo pipefail
@@ -28,6 +30,7 @@ try() {
 	lxc launch "$1" "$2" --vm -c limits.cpu=4 -c limits.memory=2GiB "${where[@]}"
 	up "$2"
 	lxc file push -q "$work/source.tar" "$work/go.tar" test/lab/inside.sh "$2/root/"
+	lxc file push -q "${deb[0]}" "$2/root/identity-guard.deb"
 	local status=0
 	lxc exec "$2" -- bash /root/inside.sh prepare || status=$?
 	if [[ "$status" -eq 10 ]]; then
@@ -46,6 +49,8 @@ cleanup() {
 	for vm in "${vms[@]}"; do lxc delete --force "$vm" >/dev/null 2>&1 || true; done
 }
 trap cleanup EXIT
+deb=(dist/identity-guard_*_linux_amd64.deb)
+[[ -f "${deb[0]}" ]] || { echo "no deb in dist: run make snapshot first" >&2; exit 1; }
 work=build/lab
 mkdir -p "$work"
 git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf "$work/source.tar"

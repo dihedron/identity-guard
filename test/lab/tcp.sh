@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 for cmd in fsverity python3 runuser getent; do command -v "$cmd" >/dev/null; done
 getent passwd nobody >/dev/null
 getent passwd daemon >/dev/null
-[[ -x build/identity-guard && -f build/guard.bpf.o ]] || { echo "run make first"; exit 1; }
+[[ -x build/identity-guard ]] || { echo "run make first"; exit 1; }
 
 # Override if /opt's filesystem does not support fs-verity.
 test_parent="${TEST_PARENT:-/opt}"
@@ -22,7 +22,6 @@ cleanup() {
 }
 trap cleanup EXIT
 install -m 0755 build/identity-guard "$dir/guard"
-install -m 0644 build/guard.bpf.o "$dir/guard.bpf.o"
 CGO_ENABLED=0 go build -buildvcs=false -o "$dir/a" ./test/lab/client
 chmod 0755 "$dir/a"
 for name in b c unlisted; do
@@ -89,7 +88,7 @@ if [[ "$("$dir/unlisted" -address '[::ffff:127.0.0.2]:18080' 2>/dev/null || true
 fi
 
 start_guard() {
-  "$dir/guard" service start --config "$1" --bpf-object "$dir/guard.bpf.o" > "$dir/guard.log" 2>&1 &
+  "$dir/guard" service start --config "$1" > "$dir/guard.log" 2>&1 &
   guard_pid=$!
   for _ in $(seq 1 100); do
     if ! kill -0 "$guard_pid" 2>/dev/null; then cat "$dir/guard.log"; exit 1; fi

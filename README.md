@@ -25,14 +25,13 @@ Known limits:
 
 - One IPv4 address, and TCP. If your cloud has the service at an IPv6 address too, close that one with a firewall.
 - The policy is in force while the service runs: not before it starts, and not after it stops or fails.
-- Refusals are not reported. The program that is refused gets the error, and the log says nothing.
 - It does not hold back an administrator of the machine, and it is not a firewall. The manual says what it does not cover.
 
 ## Install
 
-It needs Linux 6.1 or later with `bpf` among the active security modules (`cat /sys/kernel/security/lsm`; Ubuntu 24.04 needs a boot parameter for it, which the manual has), and a file system with fs-verity for the programs, such as ext4.
+It needs Linux 6.1 or later, or Enterprise Linux 9, with `bpf` among the active security modules (`cat /sys/kernel/security/lsm`; Ubuntu 24.04 needs a boot parameter for it, which the manual has), and a file system with fs-verity for the programs, such as ext4.
 
-Until the first release, build the packages from the source. You need Go, goreleaser, golangci-lint, clang, bpftool and the headers of libbpf:
+Until the first release, build the packages from the source. You need Go, goreleaser and golangci-lint:
 
 ```bash
 make snapshot
@@ -54,12 +53,18 @@ sudo identity-guard config check
 sudo systemctl enable --now identity-guard
 ```
 
-Before you start it, find out what on the machine uses the metadata service. `cloud-init` and the agent of your cloud usually do, and without a grant they stop working.
+Begin with `mode: observe` in the configuration. Nothing is refused then, and the log says what would be:
+
+```
+level=WARN msg="would be refused" user=root uid=0 program=/usr/bin/curl pid=4211 target=169.254.169.254:80 reason="no grant" count=1
+```
+
+`cloud-init` and the agent of your cloud usually need a grant. When the log has nothing left that should get through, take `mode: observe` out and restart the service.
 
 | Command | What it does |
 | --- | --- |
 | `identity-guard config check [-c FILE]` | Checks the configuration, the users and the programs, and loads nothing |
-| `identity-guard service start [-c FILE] [-o OBJECT]` | Puts the policy in force until it is stopped |
+| `identity-guard service start [-c FILE]` | Puts the policy in force until it is stopped |
 | `identity-guard version [-v] [-u]` | The version; `-v` shows the build, `-u` asks GitHub for a newer release |
 
 The [manual](docs/manual.adoc) has the configuration in full, the modes for io_uring, and how it works.
@@ -70,4 +75,4 @@ The [manual](docs/manual.adoc) has the configuration in full, the modes for io_u
 
 ## License
 
-The program is under the [AGPL-3.0](LICENSE), and the part that runs in the kernel, `bpf/guard.bpf.c`, under the GPL-2.0.
+The program is under the [AGPL-3.0](LICENSE). The part that runs in the kernel, in `bpf/`, is under the AGPL-3.0 or the [GPL-2.0](bpf/LICENSE.GPL-2.0), as you choose; `bpf/libbpf` has headers of libbpf under the BSD-2-Clause.

@@ -65,10 +65,6 @@ nfpms:
       - rpm
       - deb
     contents:
-      - src: ./build/guard.bpf.o
-        dst: /usr/lib/identity-guard/guard.bpf.o
-        file_info:
-          mode: 0644
       - src: ./packaging/systemd/identity-guard.service
         dst: /usr/lib/systemd/system/identity-guard.service
         file_info:
@@ -91,8 +87,6 @@ archives:
     files:
       - LICENSE
       - README.md
-      - src: build/guard.bpf.o
-        strip_parent: true
       - src: packaging/config.example.yaml
         strip_parent: true
       - src: packaging/systemd/identity-guard.service

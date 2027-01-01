@@ -3,6 +3,9 @@
 package guard
 
 import (
+	"bytes"
+	"context"
+	_ "embed" // the compiled policy
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -10,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
@@ -18,6 +22,11 @@ import (
 	"github.com/dihedron/identity-guard/internal/config"
 	"github.com/dihedron/identity-guard/internal/identity"
 )
+
+// object is the compiled policy: "make bpf" makes it of bpf/guard.bpf.c.
+//
+//go:embed guard.bpf.o
+var object []byte
 
 // Key is one grant: a program, by its inode, and a user. Like policy, it has the
 // layout of the map in C.
@@ -30,6 +39,7 @@ type Key struct {
 type policy struct {
 	TargetIP   uint32
 	TargetPort uint32 // zero permits any TCP port
+	Observe    uint32 // not zero: nothing is refused
 }
 
 // Verified holds the grants of a configuration, and its programs, which stay open
@@ -113,7 +123,9 @@ type Guard struct {
 	collection  *ebpf.Collection
 	links       []link.Link
 	mode        config.UringMode
+	observe     bool
 	uringReader *ringbuf.Reader
+	refusals    *ringbuf.Reader
 	log         *slog.Logger
 }
 
@@ -125,9 +137,11 @@ func (g *Guard) Close() error {
 			errs = append(errs, err)
 		}
 	}
-	if g.uringReader != nil {
-		if err := g.uringReader.Close(); err != nil {
-			errs = append(errs, err)
+	for _, reader := range []*ringbuf.Reader{g.uringReader, g.refusals} {
+		if reader != nil {
+			if err := reader.Close(); err != nil {
+				errs = append(errs, err)
+			}
 		}
 	}
 	if g.collection != nil {
@@ -136,28 +150,35 @@ func (g *Guard) Close() error {
 	return errors.Join(errs...)
 }
 
-// Attach loads the object and installs all hooks. The caller must keep both
+// Wait reports to the log until ctx is canceled. The policy is in force before it,
+// during it and after it, until Close.
+func (g *Guard) Wait(ctx context.Context) {
+	var wg sync.WaitGroup
+	if g.mode != config.UringCompatible {
+		wg.Go(func() { g.watchUring(ctx) })
+	}
+	maps := g.collection.Maps
+	newReporter(kernel{refusals: maps["refusals"], refused: maps["refused"]}, g.observe, g.log).watch(ctx, g.refusals)
+	wg.Wait()
+}
+
+// Attach loads the compiled policy and installs all hooks. The caller must keep both
 // the returned Guard and Verified alive and close Guard before Verified. What the
 // guard has to say while it runs goes to log.
-func Attach(c config.Config, v *Verified, objectPath string, log *slog.Logger) (_ *Guard, err error) {
+func Attach(c config.Config, v *Verified, log *slog.Logger) (_ *Guard, err error) {
 	if err := Preflight(); err != nil {
 		return nil, err
 	}
 	if err := rlimit.RemoveMemlock(); err != nil {
 		return nil, fmt.Errorf("raise BPF memlock: %w", err)
 	}
-	g := &Guard{mode: c.IOUring.Mode, log: log}
+	g := &Guard{mode: c.IOUring.Mode, observe: c.Mode == config.Observe, log: log}
 	defer func() {
 		if err != nil {
 			_ = g.Close()
 		}
 	}()
-	object, err := identity.OpenProtected(objectPath)
-	if err != nil {
-		return nil, fmt.Errorf("open trusted BPF object: %w", err)
-	}
-	defer func() { _ = object.Close() }()
-	spec, err := ebpf.LoadCollectionSpecFromReader(object)
+	spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(object))
 	if err != nil {
 		return nil, fmt.Errorf("parse BPF object: %w", err)
 	}
@@ -178,6 +199,9 @@ func Attach(c config.Config, v *Verified, objectPath string, log *slog.Logger) (
 		TargetIP:   networkWord(c.TargetAddr().Addr()),
 		TargetPort: uint32(c.Target.Port),
 	}
+	if g.observe {
+		p.Observe = 1
+	}
 	if err := settings.Put(uint32(0), p); err != nil {
 		return nil, fmt.Errorf("populate settings: %w", err)
 	}
@@ -190,6 +214,11 @@ func Attach(c config.Config, v *Verified, objectPath string, log *slog.Logger) (
 		if err := m.Freeze(); err != nil {
 			return nil, fmt.Errorf("freeze policy map: %w", err)
 		}
+	}
+
+	g.refusals, err = ringbuf.NewReader(g.collection.Maps["refusal_events"])
+	if err != nil {
+		return nil, fmt.Errorf("open the reader of refusals: %w", err)
 	}
 
 	if c.IOUring.Mode != config.UringCompatible {

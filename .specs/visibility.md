@@ -1,6 +1,6 @@
 # Stage 1: see what it does
 
-- **Status:** Approved, 2027-01-01
+- **Status:** Approved and built, 2027-01-01
 - **Related specs:** [roadmap.md](roadmap.md), [identity-guard.md](identity-guard.md)
 
 ## 1. Goal
@@ -15,7 +15,7 @@ Not here: more addresses (stage 2), and a policy that outlives the service (stag
 | --- | --- | --- |
 | 1 | `mode: enforce` or `mode: observe`, for the whole policy. The default is `enforce` | A guard that only watches has to be somebody's choice |
 | 2 | With `observe`, `io_uring.mode: strict` is an error | One of the two would not mean what it says |
-| 3 | The same refusal is reported at once, and then at most once a minute with its count | A program that tries in a loop must not hide the others, nor fill the journal |
+| 3 | The same refusal is reported at once, and then with the summary of each minute, with its count. One program of one user gets at most ten lines a time, and all together a hundred | A program that tries in a loop must not hide the others, nor fill the journal |
 | 4 | The compiled policy is committed to Git and embedded in the program. The option `--bpf-object` goes away | The two always match, and one file less has to be protected. `go build` works without clang |
 | 5 | The types of the kernel come from a short header that we write, with the few fields that we use, and no longer from the kernel of the machine that builds | The same source gives the same object everywhere, and CI can prove it |
 | 6 | `bpf/guard.bpf.c` is under `GPL-2.0-only OR AGPL-3.0-only` | It becomes part of the program, and the GPL 2 alone does not go together with the AGPL 3. Only the author can decide this |
@@ -83,7 +83,7 @@ The README and the manual stop naming btrfs as a choice.
 
 | Threat | What is done |
 | --- | --- |
-| A process floods the log | One report a minute for the same refusal, tables and buffer of a fixed size, and a count of what was lost |
+| A process floods the log | A limit for the lines of one program and of all, tables and buffer of a fixed size, and a count of what was lost |
 | A process hides its refusal behind a flood of others | Reports can be lost, and the total says so. The refusal itself stands |
 | A program or a user has a name that forges lines of the log | `log/slog` quotes it. The program is named by the kernel or by `/proc`, never by the name that a process gives itself |
 | `/proc/PID/exe` is another program by now | Its device and inode are compared with those that were refused |

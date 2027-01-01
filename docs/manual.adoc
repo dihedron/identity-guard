@@ -19,15 +19,15 @@ A cloud machine finds its configuration, and often credentials, at the address `
 * <<Operation>> is about changes, the log, and what to do when something is refused.
 * <<Architecture and design>> says how it works and what it does not cover.
 
-Copyright © 2027 Andrea Funtò. identity-guard is under the AGPL-3.0, and its part that runs in the kernel under the GPL-2.0.
+Copyright © 2027 Andrea Funtò. identity-guard is under the AGPL-3.0. Its part that runs in the kernel is under the AGPL-3.0 or the GPL-2.0, as you choose.
 
 == Setup
 
 === What the machine needs
 
-* Linux 6.1 or later, on x86-64 or arm64, with the types of the kernel in `/sys/kernel/btf/vmlinux`.
+* Linux 6.1 or later, or Enterprise Linux 9, on x86-64 or arm64, with the types of the kernel in `/sys/kernel/btf/vmlinux`.
 * `bpf` among the active security modules.
-* A file system with fs-verity for the programs that get access, such as ext4 or f2fs.
+* A file system with fs-verity for the programs that get access, such as ext4 or f2fs. btrfs does not do: it has more than one device number, and the program says so at the start.
 * Users in `/etc/passwd`. Those of a directory service are not found.
 
 [source,bash]
@@ -55,7 +55,7 @@ sudo tune2fs -O verity "$(findmnt -no SOURCE /)"
 
 === Who uses the service today
 
-Without a grant a program is refused, and this includes the ones that the cloud put there. Look for them before you begin: `cloud-init`, the agent of the cloud, and tools that fetch credentials, such as the command line of the cloud.
+Without a grant a program is refused, and this includes the ones that the cloud put there: `cloud-init`, the agent of the cloud, and tools that fetch credentials, such as the command line of the cloud. <<Watching first>> shows how to find them all before anything is refused.
 
 A grant is for a program in the ELF format. For a script the program is the interpreter, and a grant for an interpreter is a grant for every script: write a small program instead that asks for the one thing that is needed.
 
@@ -87,6 +87,7 @@ sudo identity-guard config check
 .config.yaml
 [source,yaml]
 ----
+mode: observe
 target:
   address: 169.254.169.254
   port: 80
@@ -102,6 +103,10 @@ users:
 [cols="2,1,4",options="header"]
 |===
 | Field | Default | Meaning
+
+| `mode`
+| `enforce`
+| `observe` refuses nothing and reports what it would refuse. See <<Watching first>>
 
 | `target.address`
 | `169.254.169.254`
@@ -134,7 +139,22 @@ sudo systemctl enable --now identity-guard
 sudo journalctl -u identity-guard
 ----
 
-The policy is in force when the log says `enforcing`. Try both sides: a program with a grant, and one without.
+The policy is in force when the log says `enforcing`. systemd knows it too: a unit with `After=identity-guard.service` starts only then.
+
+=== Watching first
+
+With `mode: observe` nothing is refused. What would be refused is in the log:
+
+----
+level=WARN msg="would be refused" user=root uid=0 program=/usr/bin/curl pid=4211 target=169.254.169.254:80 reason="no grant" count=1
+----
+
+. Let it run for some days, and restart the machine once, as some programs ask only at boot.
+. Look at what is there: `journalctl -u identity-guard | grep refused`.
+. Give a grant to what has a reason to ask, and restart the service.
+. When nothing is left that should get through, take `mode: observe` out of the configuration and restart the service.
+
+Then try both sides: a program with a grant, and one without.
 
 [source,bash]
 ----
@@ -162,12 +182,27 @@ The policy ends with the service. systemd starts the service again after a failu
 
 === When a program is refused
 
-It gets the error `EPERM`, "Operation not permitted". The log of identity-guard does not mention it. Look at these, in this order:
+It gets the error `EPERM`, "Operation not permitted", and the log has a line with the user, the program, the target and the reason:
 
-. Is it this user? Both the real and the effective user have to be the one in the configuration.
-. Is it this file? A copy is another file. So is the version that an update installed after the start.
-. Does the program start another one that makes the connection? Then that one needs the grant.
-. Is it the port in the configuration?
+----
+level=WARN msg=refused user=www-data uid=33 program=/usr/bin/curl pid=4211 target=169.254.169.254:80 reason="no grant" count=1
+----
+
+`no grant`:: This user may not use this program here. If you think that it may: a copy is another file, and so is the version that an update installed after the start. If the program starts another one that makes the connection, that one needs the grant.
+`port`:: Another port than the one in the configuration.
+`not TCP`:: Nobody may reach the address with another protocol.
+`real and effective user differ`:: Both have to be the user in the configuration.
+`not known`:: The kernel could not tell who asks, or for what.
+
+`program` is the path, or only the name of the file if the process had ended before identity-guard could ask. `pid` is the process of the first refusal.
+
+The first refusal is in the log at once. The same one comes again with the next summary, once a minute, with a count of how many there were. The summary has the totals:
+
+----
+level=INFO msg=refusals count=42 not_reported=0 since_start=1042
+----
+
+A program that is refused again and again cannot fill the log: there are at most ten lines a time for one program of one user, and a hundred in all. `not_reported` says how many refusals had no line of their own. They were refused like the others.
 
 === io_uring
 
@@ -182,7 +217,7 @@ Programs can hand their input and output to the kernel with io_uring. The checks
 === The command line
 
 `identity-guard config check [-c FILE]`:: Checks the configuration, the users and the programs, and loads nothing. Needs root.
-`identity-guard service start [-c FILE] [-o OBJECT]`:: Puts the policy in force until `SIGINT` or `SIGTERM`. This is what the unit of systemd runs.
+`identity-guard service start [-c FILE]`:: Puts the policy in force until `SIGINT` or `SIGTERM`. This is what the unit of systemd runs.
 `identity-guard version [-v] [-u]`:: Prints the version. `-v` adds the build, and `-u` asks GitHub for a newer release.
 
 The exit status is 0 for success, 1 for a failure and 3 for a wrong command line.
@@ -193,7 +228,7 @@ The exit status is 0 for success, 1 for a failure and 3 for a wrong command line
 
 The *loader* is a program in Go. It reads the configuration, verifies the programs, loads the policy into the kernel and then waits. It never sees a connection.
 
-The *policy* is a set of small eBPF programs in C, attached to the security hooks of the kernel, where SELinux and AppArmor have theirs. It makes each decision, and it has two tables to do so: the address and port, and the grants. Both are frozen before the policy is attached.
+The *policy* is a set of small eBPF programs in C, attached to the security hooks of the kernel, where SELinux and AppArmor have theirs. It makes each decision, and it has two tables to do so: the address and port, and the grants. Both are frozen before the policy is attached. It is compiled into the program, so that the two always fit together. Two more tables hold what was refused, for the log; the decision does not depend on them.
 
 === A decision
 
@@ -220,7 +255,7 @@ The process that acts is the one that is checked, and not the one that opened th
 
 === Why a file can be trusted
 
-The sum in the configuration is compared once, at the start. fs-verity then guarantees that the content stays the same, and the loader keeps the file open so that its inode cannot go to another file. The configuration, the policy and the programs have to be in directories that only root can write.
+The sum in the configuration is compared once, at the start. fs-verity then guarantees that the content stays the same, and the loader keeps the file open so that its inode cannot go to another file. The configuration and the programs have to be in directories that only root can write.
 
 === What it does not cover
 

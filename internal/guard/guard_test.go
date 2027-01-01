@@ -7,7 +7,6 @@ import (
 	"encoding/binary"
 	"log/slog"
 	"net/netip"
-	"os"
 	"strings"
 	"testing"
 
@@ -16,7 +15,7 @@ import (
 )
 
 func TestMapABI(t *testing.T) {
-	if binary.Size(Key{}) != 16 || binary.Size(policy{}) != 8 {
+	if binary.Size(Key{}) != 16 || binary.Size(policy{}) != 12 || binary.Size(refusalKey{}) != 32 || binary.Size(refusal{}) != 88 {
 		t.Fatal("Go structs no longer match C map layouts")
 	}
 	got := networkWord(netip.MustParseAddr("169.254.169.254"))
@@ -27,14 +26,10 @@ func TestMapABI(t *testing.T) {
 	}
 }
 
-// Set IG_BPF_OBJECT after building the eBPF ELF to check the loader contract
-// without privileges. The kernel verifier and attachments still require a VM.
+// TestObjectABI compares the compiled policy with what the loader expects. Whether
+// the kernel takes it, and attaches it, only the lab can tell.
 func TestObjectABI(t *testing.T) {
-	path := os.Getenv("IG_BPF_OBJECT")
-	if path == "" {
-		t.Skip("set IG_BPF_OBJECT to the compiled eBPF ELF")
-	}
-	spec, err := ebpf.LoadCollectionSpec(path)
+	spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(object))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,19 +37,22 @@ func TestObjectABI(t *testing.T) {
 		key, value, max uint32
 		typ             ebpf.MapType
 	}{
-		"settings":     {4, 8, 1, ebpf.Array},
-		"allowed":      {16, 1, config.MaxRules, ebpf.Hash},
-		"uring_mode":   {4, 4, 1, ebpf.Array},
-		"uring_stats":  {4, 8, 3, ebpf.Array},
-		"uring_events": {0, 0, 65536, ebpf.RingBuf},
+		"settings":       {4, 12, 1, ebpf.Array},
+		"refusals":       {32, 88, 4096, ebpf.LRUHash},
+		"refused":        {4, 8, 1, ebpf.Array},
+		"refusal_events": {0, 0, 65536, ebpf.RingBuf},
+		"allowed":        {16, 1, config.MaxRules, ebpf.Hash},
+		"uring_mode":     {4, 4, 1, ebpf.Array},
+		"uring_stats":    {4, 8, 3, ebpf.Array},
+		"uring_events":   {0, 0, 65536, ebpf.RingBuf},
 	} {
 		m := spec.Maps[name]
 		if m == nil || m.KeySize != expected.key || m.ValueSize != expected.value || m.MaxEntries != expected.max || m.Type != expected.typ {
 			t.Fatalf("unexpected map %s: %+v", name, m)
 		}
 	}
-	if len(spec.Programs) != 7 || len(spec.Maps) != 5 {
-		t.Fatalf("expected seven LSM programs and five maps; got %d programs, %d maps", len(spec.Programs), len(spec.Maps))
+	if len(spec.Programs) != 7 || len(spec.Maps) != 8 {
+		t.Fatalf("expected seven LSM programs and eight maps; got %d programs, %d maps", len(spec.Programs), len(spec.Maps))
 	}
 	for name, attach := range map[string]ebpf.AttachType{
 		"mg_connect":         ebpf.AttachLSMMac,
@@ -77,9 +75,9 @@ func TestObjectABI(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", mode, err)
 		}
-		wantPrograms, wantMaps := 7, 5
+		wantPrograms, wantMaps := 7, 8
 		if mode == config.UringCompatible {
-			wantPrograms, wantMaps = 5, 2
+			wantPrograms, wantMaps = 5, 5
 			for _, name := range uringPrograms {
 				if cloned.Programs[name] != nil {
 					t.Fatal("compatible retained optional program")
@@ -101,7 +99,10 @@ func TestObjectABI(t *testing.T) {
 func TestUringSelectionFailsClosed(t *testing.T) {
 	spec := &ebpf.CollectionSpec{
 		Programs: map[string]*ebpf.ProgramSpec{},
-		Maps:     map[string]*ebpf.MapSpec{"settings": {}, "allowed": {}},
+		Maps:     map[string]*ebpf.MapSpec{},
+	}
+	for _, name := range baseMaps {
+		spec.Maps[name] = &ebpf.MapSpec{}
 	}
 	for _, name := range basePrograms {
 		spec.Programs[name] = &ebpf.ProgramSpec{Type: ebpf.LSM, AttachType: ebpf.AttachLSMMac}

@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 for cmd in cc pkg-config fsverity python3 runuser getent timeout; do command -v "$cmd" >/dev/null; done
 pkg-config --exists liburing
 getent passwd nobody >/dev/null
-[[ -x build/identity-guard && -f build/guard.bpf.o ]] || { echo "run make first"; exit 1; }
+[[ -x build/identity-guard ]] || { echo "run make first"; exit 1; }
 dir="$(mktemp -d "${TEST_PARENT:-/opt}/identity-guard-uring.XXXXXX")"
 chmod 0755 "$dir"
 guard_pid=""
@@ -20,7 +20,7 @@ cleanup() {
 trap cleanup EXIT
 
 install -m 0755 build/identity-guard "$dir/guard"
-install -m 0644 build/guard.bpf.o "$dir/guard.bpf.o"
+# shellcheck disable=SC2046 # several words on purpose
 cc -O2 -Wall -Wextra -Werror test/lab/uring-client.c $(pkg-config --cflags --libs liburing) -o "$dir/a"
 chmod 0755 "$dir/a"
 for name in b unlisted; do install -m 0755 "$dir/a" "$dir/$name"; done
@@ -81,7 +81,7 @@ else
 fi
 
 start_guard() {
-  "$dir/guard" service start --config "$1" --bpf-object "$dir/guard.bpf.o" > "$dir/guard.log" 2>&1 &
+  "$dir/guard" service start --config "$1" > "$dir/guard.log" 2>&1 &
   guard_pid=$!
   for _ in $(seq 1 100); do
     if ! kill -0 "$guard_pid" 2>/dev/null; then cat "$dir/guard.log"; exit 1; fi

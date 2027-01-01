@@ -54,7 +54,7 @@ func (cmd *Check) Execute(args []string) error {
 		return err
 	}
 	defer v.Close()
-	slog.Info("the policy is valid", "grants", len(v.Keys), "target", c.TargetDescription(), "io_uring", c.IOUring.Mode)
+	slog.Info("the policy is valid", "mode", c.Mode, "grants", len(v.Keys), "target", c.TargetDescription(), "io_uring", c.IOUring.Mode)
 	return nil
 }
 

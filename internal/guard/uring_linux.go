@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ const (
 )
 
 var basePrograms = []string{"mg_file_permission", "mg_file_receive", "mg_recvmsg", "mg_sendmsg", "mg_connect"}
+var baseMaps = []string{"settings", "allowed", "refusals", "refused", "refusal_events"}
 var uringPrograms = []string{"mg_uring_sqpoll", "mg_uring_override"}
 var uringMaps = []string{"uring_mode", "uring_stats", "uring_events"}
 
@@ -35,7 +37,7 @@ var uringMaps = []string{"uring_mode", "uring_stats", "uring_events"}
 // Audit and strict require the complete new object; never silently downgrade.
 func selectPrograms(spec *ebpf.CollectionSpec, mode config.UringMode) ([]string, error) {
 	names := append([]string(nil), basePrograms...)
-	maps := []string{"settings", "allowed"}
+	maps := slices.Clone(baseMaps)
 	switch mode {
 	case config.UringCompatible:
 		for _, name := range uringPrograms {
@@ -130,14 +132,10 @@ func (g *Guard) readUringStats() (uringStats, error) {
 	return stats, nil
 }
 
-// Wait keeps enforcement active until ctx is canceled. In compatible mode
-// neither reader nor telemetry maps exist. Audit/strict log bounded samples
-// plus cumulative kernel counts, so noisy workloads cannot flood the log.
-func (g *Guard) Wait(ctx context.Context) {
-	if g.mode == config.UringCompatible {
-		<-ctx.Done()
-		return
-	}
+// watchUring reports the events of io_uring until ctx is canceled: bounded samples
+// plus cumulative kernel counts, so noisy workloads cannot flood the log. It is for
+// the modes audit and strict: in the mode compatible the maps are not there.
+func (g *Guard) watchUring(ctx context.Context) {
 	const (
 		interval   = 5 * time.Second
 		maxSamples = 10

@@ -132,6 +132,9 @@ func verify(f *os.File, expected string) (FileID, error) {
 	if err := checkSHA256(f, expected); err != nil {
 		return FileID{}, err
 	}
+	if err := checkDevice(f); err != nil {
+		return FileID{}, err
+	}
 	return ID(f)
 }
 

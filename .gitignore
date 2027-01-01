@@ -21,3 +21,6 @@ go.work.sum
 
 # the compiled policy, and what docs/build.sh makes and downloads
 build/
+
+# local VSCode settings
+.vscode/

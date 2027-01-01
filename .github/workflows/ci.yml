@@ -67,17 +67,12 @@ jobs:
           version: v2.14
           install-only: true
 
-      - name: Install what compiles the policy
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq clang libbpf-dev "linux-tools-$(uname -r)" linux-tools-generic
-
       - name: Lint and build
         run: make
 
-      # the kernel's verifier is not in it: make lab runs the policy for real
-      - name: Compile the policy and check it against the loader
-        run: make test-bpf
+      # nobody has to trust a binary in Git
+      - name: Compile the policy again and compare it with the one in Git
+        run: make check-bpf
 
       - name: Test with coverage
         # -coverpkg credits code with the coverage of every package's tests,

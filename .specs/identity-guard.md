@@ -32,6 +32,7 @@ YAML, one document. An unknown field, a field that comes twice or a second docum
 
 | Field | Default | Rule |
 | --- | --- | --- |
+| `mode` | `enforce` | `enforce`, or `observe`, which refuses nothing ([visibility.md](visibility.md)); not with `strict` of io_uring |
 | `target.address` | `169.254.169.254` | IPv4, of one machine |
 | `target.port` | `80` | 0 to 65535 |
 | `io_uring.mode` | `compatible` | `compatible`, `audit` or `strict` (section 6) |
@@ -48,10 +49,11 @@ YAML, one document. An unknown field, a field that comes twice or a second docum
 
 Everything is verified before anything is loaded; one failure stops the start.
 
-1. The configuration, the compiled policy and each program are opened without following a symbolic link. They, and every directory above them, belong to root, and neither group nor others can write them.
+1. The configuration and each program are opened without following a symbolic link. They, and every directory above them, belong to root, and neither group nor others can write them.
 2. A program is a regular ELF file, executable, with one link and without setuid or setgid.
 3. fs-verity is on for it, so that its content cannot change any more.
 4. Its SHA-256 is that of the configuration.
+5. `stat` gives the device number that the kernel has for its mount. btrfs does not, and is refused.
 
 The files stay open while the policy is in force, so that no other file can get their inodes.
 
@@ -72,8 +74,9 @@ The files stay open while the policy is in force, so that no other file can get 
 
 | Map | Key | Value |
 | --- | --- | --- |
-| `settings` | 0 | The address and the port |
+| `settings` | 0 | The address, the port, and whether it only observes |
 | `allowed` | inode (8 bytes), device (4), UID (4) | 1 |
+| `refusals`, `refused`, `refusal_events` | | For the log only ([visibility.md](visibility.md)) |
 
 `internal/guard` has the same layouts in Go. `TestMapABI` and `TestObjectABI` compare them.
 
@@ -94,7 +97,7 @@ Of the reports at most ten in five seconds are in the log, and the counters are 
 | Command | |
 | --- | --- |
 | `identity-guard config check [--config FILE]` | Sections 3 and 4, and nothing is loaded. As root |
-| `identity-guard service start [--config FILE] [--bpf-object FILE]` | The same, then the policy is in force until `SIGINT` or `SIGTERM` |
+| `identity-guard service start [--config FILE]` | The same, then the policy is in force until `SIGINT` or `SIGTERM` |
 | `identity-guard version [-v] [-u]` | As in the other programs of this family |
 
 The status is 0 for success, 1 for a failure and 3 for a wrong command line.
@@ -114,12 +117,12 @@ The status is 0 for success, 1 for a failure and 3 for a wrong command line.
 
 ## 9. Tests
 
-- `make test`: the configuration, the checksum, the layouts.
-- `make test-bpf`: the compiled policy has the programs and maps that the loader expects.
+- `make test`: the configuration, the checksum, the reports, and that the compiled policy has the programs, maps and layouts that the loader expects.
+- `make check-bpf`: the compiled policy is what its source gives.
 - `make lab`: on a virtual machine, users and programs against three listeners on the loopback: connections, Fast Open, reads and writes, `sendfile`, `splice`, sockets that are inherited or passed on, IPv4 in IPv6, all ports; and the three modes of io_uring.
 
 The imported code says that its tests were never run on a live kernel. They were on 2027-01-01, unchanged, on Debian 13 with the kernel 6.12: both suites passed.
 
 ## 10. What changed with the import
 
-The code was imported as `metadata-guard`. The policy in the kernel, the configuration and the checks are as they were. New are the command line (section 7), the log in `log/slog`, the paths (`/usr/bin`, `/usr/lib/identity-guard`) and the packages.
+The code was imported as `metadata-guard`. The policy in the kernel, the configuration and the checks are as they were. New are the command line (section 7), the log in `log/slog`, the path `/usr/bin` and the packages.

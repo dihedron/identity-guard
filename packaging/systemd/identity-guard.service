@@ -1,18 +1,35 @@
 [Unit]
 Description=Decides which users and programs reach the metadata service
+Documentation=https://github.com/dihedron/identity-guard
 After=network.target
-Before=multi-user.target
 
 [Service]
-Type=simple
-User=root
+# ready means that the policy is in force: what starts after this unit finds it so
+Type=notify
 ExecStart=/usr/bin/identity-guard service start
 Restart=on-failure
 RestartSec=1s
-# The daemon must run in the initial host user namespace with BPF/LSM privileges.
 LimitMEMLOCK=infinity
-NoNewPrivileges=yes
 UMask=0077
+
+# what it needs of root: to load the policy, and to ask which program a process runs
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_SYS_PTRACE
+NoNewPrivileges=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service bpf
 
 [Install]
 WantedBy=multi-user.target

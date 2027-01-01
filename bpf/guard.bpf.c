@@ -1,5 +1,8 @@
-// SPDX-License-Identifier: GPL-2.0
-#include "vmlinux.h"
+// SPDX-License-Identifier: GPL-2.0-only OR AGPL-3.0-only
+//
+// The policy, in the kernel. "make bpf" compiles it into internal/guard, where the
+// loader embeds it: commit both together.
+#include "kernel.h"
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_core_read.h>
 #include <bpf/bpf_endian.h>
@@ -25,6 +28,34 @@ struct file_id {
 struct policy {
     __u32 target_ip;   // raw network bytes
     __u32 target_port; // host byte order; zero permits all TCP ports
+    __u32 observe;     // not zero: report what would be refused, and let it through
+};
+
+// Why something is refused.
+enum reason {
+    NO_GRANT = 1,
+    WRONG_PORT,
+    NOT_TCP,
+    USERS_DIFFER, // real and effective
+    NOT_KNOWN,    // a read of the kernel's memory failed
+};
+
+// Refusals with the same key are one line in the log, with a count.
+struct refusal_key {
+    __u64 ino;
+    __u32 dev;
+    __u32 uid, euid;
+    __u32 ip;   // raw network bytes, zero if not known
+    __u32 port; // host byte order
+    __u32 reason;
+};
+
+struct refusal {
+    __u64 count;
+    __u64 since; // tells an entry from an older one that was pushed out
+    __u32 pid;   // of the first
+    __u32 unused;
+    char name[64]; // of the file of the program, without its directory
 };
 
 struct {
@@ -47,40 +78,116 @@ static __always_inline struct policy *get_policy(void)
     return bpf_map_lookup_elem(&settings, &zero);
 }
 
-static __always_inline int current_id(struct file_id *id)
-{
-    struct task_struct *task = bpf_get_current_task_btf();
-    struct mm_struct *mm = BPF_CORE_READ(task, mm);
-    if (!mm)
-        return 0;
-    struct file *exe = BPF_CORE_READ(mm, exe_file);
-    if (!exe)
-        return 0;
-    struct inode *inode = BPF_CORE_READ(exe, f_inode);
-    const struct cred *cred = BPF_CORE_READ(task, cred);
-    if (!inode || !cred)
-        return 0;
-    __u32 uid = 0, euid = 0;
-    if (BPF_CORE_READ_INTO(&uid, cred, uid.val) ||
-        BPF_CORE_READ_INTO(&euid, cred, euid.val) || uid != euid)
-        return 0;
-    if (BPF_CORE_READ_INTO(&id->ino, inode, i_ino) ||
-        BPF_CORE_READ_INTO(&id->dev, inode, i_sb, s_dev))
-        return 0;
-    id->uid = uid;
-    return id->ino != 0;
-}
+// The refusals of late. When it is full, the oldest entry goes.
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, 4096);
+    __type(key, struct refusal_key);
+    __type(value, struct refusal);
+} refusals SEC(".maps");
 
-static __always_inline int authorized(void)
-{
-    struct file_id id = {};
-    return current_id(&id) && bpf_map_lookup_elem(&allowed, &id) != 0;
-}
+// How many there were in all, whatever happens to the single entries.
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, __u64);
+} refused SEC(".maps");
+
+// Wakes the loader for each new entry of refusals, with its key.
+struct {
+    __uint(type, BPF_MAP_TYPE_RINGBUF);
+    __uint(max_entries, 65536);
+} refusal_events SEC(".maps");
 
 struct endpoint {
     __u32 ip;
     __u16 port; // host byte order
 };
+
+// Who acts: the program and both users. NOT_KNOWN if one of them cannot be read.
+static __always_inline int identify(struct refusal_key *who, struct file **program)
+{
+    struct task_struct *task = bpf_get_current_task_btf();
+    const struct cred *cred = BPF_CORE_READ(task, cred);
+    who->uid = who->euid = (__u32)-1;
+    if (!cred || BPF_CORE_READ_INTO(&who->uid, cred, uid.val) ||
+        BPF_CORE_READ_INTO(&who->euid, cred, euid.val))
+        return NOT_KNOWN;
+    struct mm_struct *mm = BPF_CORE_READ(task, mm);
+    if (!mm)
+        return NOT_KNOWN;
+    struct file *exe = BPF_CORE_READ(mm, exe_file);
+    if (!exe)
+        return NOT_KNOWN;
+    *program = exe;
+    struct inode *inode = BPF_CORE_READ(exe, f_inode);
+    if (!inode)
+        return NOT_KNOWN;
+    unsigned long ino = 0;
+    if (BPF_CORE_READ_INTO(&ino, inode, i_ino) ||
+        BPF_CORE_READ_INTO(&who->dev, inode, i_sb, s_dev) || !ino)
+        return NOT_KNOWN;
+    who->ino = ino;
+    return 0;
+}
+
+// Refuses, or lets through if the policy only observes. All the rest of it is for
+// the log: whatever fails there does not change the answer.
+static __noinline int refuse(struct endpoint *e, __u32 reason)
+{
+    struct refusal_key key = {};
+    struct file *exe = NULL;
+    struct policy *p = get_policy();
+    int answer = p && p->observe ? 0 : -MG_EPERM;
+
+    identify(&key, &exe);
+    key.reason = reason;
+    if (e) {
+        key.ip = e->ip;
+        key.port = e->port;
+    }
+    struct refusal *known = bpf_map_lookup_elem(&refusals, &key);
+    if (known) {
+        __sync_fetch_and_add(&known->count, 1);
+    } else {
+        struct refusal first = {};
+        first.count = 1;
+        first.since = bpf_ktime_get_ns();
+        first.pid = bpf_get_current_pid_tgid() >> 32;
+        const unsigned char *name = exe ? BPF_CORE_READ(exe, f_path.dentry, d_name.name) : NULL;
+        if (name)
+            bpf_probe_read_kernel_str(first.name, sizeof(first.name), name);
+        if (!bpf_map_update_elem(&refusals, &key, &first, BPF_NOEXIST)) {
+            bpf_ringbuf_output(&refusal_events, &key, sizeof(key), 0);
+        } else {
+            // another CPU was faster
+            known = bpf_map_lookup_elem(&refusals, &key);
+            if (known)
+                __sync_fetch_and_add(&known->count, 1);
+        }
+    }
+    // last, so that the loader never counts more of them one by one than in all
+    __u32 zero = 0;
+    __u64 *total = bpf_map_lookup_elem(&refused, &zero);
+    if (total)
+        __sync_fetch_and_add(total, 1);
+    return answer;
+}
+
+// Zero if the user and program that act now have a grant, or else the reason.
+static __always_inline int authorized(void)
+{
+    struct refusal_key who = {};
+    struct file *exe = NULL;
+    int reason = identify(&who, &exe);
+    if (reason)
+        return reason;
+    if (who.uid != who.euid)
+        return USERS_DIFFER;
+    struct file_id id = {.ino = who.ino, .dev = who.dev, .uid = who.uid};
+    return bpf_map_lookup_elem(&allowed, &id) ? 0 : NO_GRANT;
+}
 
 // Fixed userspace sockaddr ABI; avoid depending on optional BTF types.
 struct addr4 {
@@ -170,14 +277,15 @@ static __always_inline int check_endpoint(struct socket *sock, struct endpoint *
     // Only TCP stream connections are allowed to this IP. Other address-based
     // connect/send attempts to the IP are refused. This is not a packet firewall.
     if (BPF_CORE_READ(sock, type) != MG_SOCK_STREAM)
-        return -MG_EPERM;
+        return refuse(e, NOT_TCP);
     struct sock *sk = BPF_CORE_READ(sock, sk);
-    if (!sk || BPF_CORE_READ_BITFIELD_PROBED(sk, sk_protocol) != MG_IPPROTO_TCP)
-        return -MG_EPERM;
+    if (!sk || BPF_CORE_READ(sk, sk_protocol) != MG_IPPROTO_TCP)
+        return refuse(e, NOT_TCP);
     if (p->target_port && e->port != p->target_port)
-        return -MG_EPERM;
+        return refuse(e, WRONG_PORT);
     // Deliberately use the CURRENT task, not the socket creator's UID.
-    return authorized() ? 0 : -MG_EPERM;
+    int reason = authorized();
+    return reason ? refuse(e, reason) : 0;
 }
 
 static __always_inline int check_destination(struct socket *sock, void *address, int len)
@@ -185,7 +293,7 @@ static __always_inline int check_destination(struct socket *sock, void *address,
     struct endpoint e = {};
     int parsed = read_addr(address, len, &e);
     if (parsed < 0)
-        return -MG_EPERM;
+        return refuse(NULL, NOT_KNOWN);
     return parsed ? check_endpoint(sock, &e) : 0;
 }
 
@@ -194,7 +302,7 @@ static __always_inline int check_peer(struct socket *sock)
     struct endpoint e = {};
     int parsed = read_peer(sock, &e);
     if (parsed < 0)
-        return -MG_EPERM;
+        return refuse(NULL, NOT_KNOWN);
     return parsed ? check_endpoint(sock, &e) : 0;
 }
 
@@ -239,7 +347,7 @@ int BPF_PROG(mg_sendmsg, struct socket *sock, struct msghdr *msg,
     int len = 0;
     if (BPF_CORE_READ_INTO(&name, msg, msg_name) ||
         BPF_CORE_READ_INTO(&len, msg, msg_namelen))
-        return -MG_EPERM;
+        return refuse(NULL, NOT_KNOWN);
     return check_destination(sock, name, len);
 }
 

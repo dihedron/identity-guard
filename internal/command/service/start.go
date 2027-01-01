@@ -22,7 +22,6 @@ type Service struct {
 // Start is the command that enforces the policy while it runs.
 type Start struct {
 	command.File
-	Object string `short:"o" long:"bpf-object" default:"/usr/lib/identity-guard/guard.bpf.o" description:"The compiled policy: an absolute path, of files and directories that only root writes"`
 }
 
 // Execute runs the command. The policy ends with the process.
@@ -38,7 +37,7 @@ func (cmd *Start) Execute(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	g, err := guard.Attach(c, v, cmd.Object, slog.Default())
+	g, err := guard.Attach(c, v, slog.Default())
 	if err != nil {
 		return err
 	}
@@ -49,7 +48,14 @@ func (cmd *Start) Execute(args []string) error {
 		slog.Warn("stopped: the target is no longer protected")
 	}()
 
-	slog.Info("enforcing", "grants", len(v.Keys), "target", c.TargetDescription(), "io_uring", c.IOUring.Mode)
+	if c.Mode == config.Observe {
+		slog.Warn("observing: nothing is refused", "grants", len(v.Keys), "target", c.TargetDescription(), "io_uring", c.IOUring.Mode)
+	} else {
+		slog.Info("enforcing", "grants", len(v.Keys), "target", c.TargetDescription(), "io_uring", c.IOUring.Mode)
+	}
+	if err := notify("READY=1"); err != nil {
+		return err
+	}
 	switch c.IOUring.Mode {
 	case config.UringStrict:
 		slog.Warn("io_uring: new SQPOLL rings and explicit credentials are refused on the whole host")

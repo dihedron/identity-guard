@@ -125,3 +125,17 @@ func TestUringModes(t *testing.T) {
 		}
 	}
 }
+
+func TestModes(t *testing.T) {
+	for text, want := range map[string]Mode{"": Enforce, "mode: enforce": Enforce, "mode: observe": Observe,
+		"mode: observe\nio_uring: {mode: audit}": Observe} {
+		if c, err := Parse(strings.NewReader(yamlPolicy() + "\n" + text + "\n")); err != nil || c.Mode != want {
+			t.Errorf("%q: %q, %v", text, c.Mode, err)
+		}
+	}
+	for _, text := range []string{"mode: ''", "mode: off", "mode: [observe]", "mode: observe\nio_uring: {mode: strict}"} {
+		if _, err := Parse(strings.NewReader(yamlPolicy() + "\n" + text + "\n")); err == nil {
+			t.Errorf("%q was accepted", text)
+		}
+	}
+}

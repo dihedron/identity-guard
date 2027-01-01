@@ -38,11 +38,6 @@ jobs:
           version: v2.14
           install-only: true
 
-      - name: Install what compiles the policy
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq clang libbpf-dev "linux-tools-$(uname -r)" linux-tools-generic
-
       - name: Install Syft
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:

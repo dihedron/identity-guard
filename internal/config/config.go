@@ -14,6 +14,15 @@ import (
 
 const MaxRules = 4096
 
+// Mode says whether the policy refuses, or only reports what it would refuse.
+type Mode string
+
+// The values of Mode.
+const (
+	Enforce Mode = "enforce"
+	Observe Mode = "observe"
+)
+
 type UringMode string
 
 const (
@@ -28,6 +37,7 @@ type Executable struct {
 }
 
 type Config struct {
+	Mode   Mode `yaml:"mode"`
 	Target struct {
 		Address string `yaml:"address"`
 		Port    uint16 `yaml:"port"`
@@ -47,6 +57,7 @@ type Rule struct {
 
 func Parse(r io.Reader) (Config, error) {
 	var c Config
+	c.Mode = Enforce
 	c.Target.Address = "169.254.169.254"
 	c.Target.Port = 80
 	c.IOUring.Mode = UringCompatible
@@ -66,6 +77,14 @@ func Parse(r io.Reader) (Config, error) {
 }
 
 func (c Config) Validate() error {
+	switch c.Mode {
+	case Enforce, Observe:
+	default:
+		return fmt.Errorf("mode must be enforce or observe (got %q)", c.Mode)
+	}
+	if c.Mode == Observe && c.IOUring.Mode == UringStrict {
+		return fmt.Errorf("io_uring.mode strict refuses, and mode observe refuses nothing: use io_uring.mode audit")
+	}
 	switch c.IOUring.Mode {
 	case UringCompatible, UringAudit, UringStrict:
 	default:

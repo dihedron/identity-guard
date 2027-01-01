@@ -3,7 +3,7 @@
 ## Build, Test, and Lint Commands
 * **Run Tests:** `go test -v ./...` (with coverage, as CI: `make test`)
 * **Run Specific Test:** `go test -v ./internal/config -run TestInvalidConfig`
-* **The policy in the kernel:** `make bpf` compiles `bpf/guard.bpf.c` (clang, bpftool and the headers of libbpf), and `make test-bpf` compares it with what the loader expects. Run it after any change in `bpf/` or `internal/guard`
+* **The policy in the kernel:** `make bpf` compiles `bpf/guard.bpf.c` in a container with a pinned clang, into `internal/guard/guard.bpf.o`, which the program embeds. Commit both together: CI compiles it again and compares the bytes (`make check-bpf`)
 * **Lab:** `make lab` runs the policy for real, on a virtual machine that it makes and deletes (`test/lab`, needs LXD). Run it after any change in `bpf/`, `internal/guard` or `internal/identity`. **Never run `service start` or the scripts of `test/lab` on a machine that somebody uses:** they change what the kernel allows
 * **Manual:** `make docs` builds the PDF into `build/docs`
 * **Lint:**** `make lint` (gofmt, go vet, golangci-lint with gosec); every build runs it first
@@ -43,7 +43,7 @@
 * **Static text:** Scripts, configurations and units live in their own human-readable file.
 
 ## Project Structure Overview
-* `bpf/` - The policy in the kernel, in C.
+* `bpf/` - The policy in the kernel, in C. `kernel.h` has the few types of the kernel that it uses, and `libbpf/` headers of others, unchanged.
 * `cmd/identity-guard` - The binary.
 * `internal/command` - The command line, with `go-flags`: `config check`, `service start`, `version`.
 * `internal/config` - Reads the configuration strictly.
@@ -51,7 +51,7 @@
 * `internal/guard` - Loads the policy, fills its maps, attaches it, and reports the events of io_uring.
 * `pkg/metadata` - The build metadata injected at link time.
 * `docs` - The manual.
-* `test/lab` - The lab: `lab.sh` makes the machine, `inside.sh` runs on it, `tcp.sh` and `io-uring.sh` are the suites.
+* `test/lab` - The lab: `lab.sh` makes the machines, `inside.sh` runs on them, and `tcp.sh`, `io-uring.sh`, `visibility.sh` and `package.sh` are the suites.
 * `.specs/` - Specifications.
 * `packaging/` - The unit, the example of the configuration, the script that makes the signing key, and its public half.
 * `*.mk` - The build: `go.mk`, `help.mk` and `release.mk` are identical in sidera, raphael, veho and ligo (keep them in sync with those copies); `Makefile` and `custom.mk` hold this project's settings and targets. Run `make help`.
@@ -60,7 +60,8 @@
 * **Refuse when in doubt:** a start that cannot verify everything fails, and there is no weaker way to fall back to. The same holds in the kernel.
 * **Nothing is weakened in silence:** a change that lets more through needs the specification changed and approved first.
 * **Linux only:** x86-64 and arm64, little-endian.
-* **License:** AGPL-3.0-only for the loader, and GPL-2.0 for `bpf/guard.bpf.c`, which the kernel asks for. They are two programs: no code goes from one to the other.
+* **License:** AGPL-3.0-only for the program. What we write in `bpf/` is `GPL-2.0-only OR AGPL-3.0-only`: the kernel asks for the first, and the program that embeds it for the second. Do not copy code there that is under the GPL 2 alone.
+* **Reports never decide:** whatever fails on the way to the log, the answer of the policy stays the same.
 * **No real metadata service in tests:** the listeners are on the loopback.
 
 ## Command line

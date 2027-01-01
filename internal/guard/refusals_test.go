@@ -29,6 +29,13 @@ func (f *fake) One(k refusalKey) (refusal, bool) {
 	return r, ok
 }
 
+func (f *fake) Path(id identity.FileID) string {
+	if id == (identity.FileID{Ino: 5, Dev: 3, Gen: 9}) {
+		return "/opt/a"
+	}
+	return ""
+}
+
 func (f *fake) Each(do func(refusalKey, refusal)) error {
 	for k, r := range f.entries {
 		do(k, r)
@@ -49,12 +56,28 @@ func try(observe bool) (*fake, *reporter, *bytes.Buffer) {
 	f := &fake{entries: map[refusalKey]refusal{}}
 	var out bytes.Buffer
 	r := newReporter(f, observe, slog.New(slog.NewTextHandler(&out, nil)))
-	r.program = func(refusalKey, refusal) string { return "/usr/bin/curl" }
+	r.who = func(refusalKey, refusal) string { return "/usr/bin/curl" }
 	return f, r, &out
 }
 
 func key(port uint32) refusalKey {
 	return refusalKey{Ino: 7, Dev: 1, UID: 4294967294, EUID: 4294967294, IP: netip.MustParseAddr("169.254.169.254").As16(), Port: port, Protocol: 6, Reason: 1}
+}
+
+// TestWriteLine has the file that somebody tried to write in the place of the address.
+func TestWriteLine(t *testing.T) {
+	for want, file := range map[string]identity.FileID{"target=/opt/a": {Ino: 5, Dev: 3, Gen: 9}, `target="not known"`: {Ino: 5, Dev: 3, Gen: 8}} {
+		f, r, out := try(false)
+		k := refusalKey{Ino: 7, Dev: 1, Reason: reasonWrite}
+		if _, err := binary.Encode(k.IP[:], binary.NativeEndian, file); err != nil {
+			t.Fatal(err)
+		}
+		f.refuse(k, 1)
+		r.fresh(k)
+		if line := out.String(); !strings.Contains(line, want+" reason=write count=1") || !strings.Contains(line, "msg=refused user=root uid=0 program=/usr/bin/curl") {
+			t.Errorf("want %s, got %s", want, line)
+		}
+	}
 }
 
 // expect compares the lines without their time, and empties the text.
@@ -129,7 +152,7 @@ func TestReportSaysWhatItKnows(t *testing.T) {
 			t.Errorf("no %s: %s", want, out)
 		}
 	}
-	if got := k.target(); got != "[fe80::a9fe:a9fe]:80" {
+	if got := (&reporter{}).target(k); got != "[fe80::a9fe:a9fe]:80" {
 		t.Errorf("an address of IPv6: %s", got)
 	}
 	if !strings.Contains(out.String(), "reason=77") {
@@ -199,13 +222,13 @@ func TestProgram(t *testing.T) {
 	}
 	r := refusal{PID: uint32(os.Getpid())} //nolint:gosec // a PID fits
 	copy(r.Name[:], "curl")
-	if got := program(refusalKey{Ino: id.Ino, Dev: id.Dev}, r); got != path {
+	if got := whoever(refusalKey{Ino: id.Ino, Dev: id.Dev}, r); got != path {
 		t.Errorf("got %q, want %q", got, path)
 	}
-	if got := program(refusalKey{Ino: id.Ino + 1, Dev: id.Dev}, r); got != "curl" {
+	if got := whoever(refusalKey{Ino: id.Ino + 1, Dev: id.Dev}, r); got != "curl" {
 		t.Errorf("a process that runs another program by now: %q", got)
 	}
-	if got := program(refusalKey{}, refusal{PID: 1 << 31}); got != "not known" {
+	if got := whoever(refusalKey{}, refusal{PID: 1 << 31}); got != "not known" {
 		t.Errorf("a process that is gone: %q", got)
 	}
 }
@@ -222,6 +245,6 @@ func FuzzDecodeRefusal(f *testing.F) {
 		if (err == nil) != (len(sample) == 56) {
 			t.Fatalf("%d bytes: %v", len(sample), err)
 		}
-		_ = k.target()
+		_ = (&reporter{source: &fake{}}).target(k)
 	})
 }

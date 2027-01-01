@@ -487,6 +487,11 @@ func exerciseIO(fd int, deny bool) error {
 		return err
 	}
 	k, err = unix.Splice(fd, nil, pipe[1], nil, 1, unix.SPLICE_F_NONBLOCK)
+	// the kernel of Enterprise Linux 8 has no splice for UDP, and says so to who is allowed
+	if kind, _ := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_TYPE); !deny && kind == unix.SOCK_DGRAM && errors.Is(err, unix.EINVAL) {
+		fmt.Printf("IO checked, without splice from UDP: uid=%d\n", os.Getuid())
+		return nil
+	}
 	if err := check("splice from socket", k, err); err != nil {
 		return err
 	}

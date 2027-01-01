@@ -5,9 +5,17 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 [[ "$(id -u)" == 0 ]] || { echo "run as root on a disposable VM"; exit 1; }
 for cmd in cc pkg-config python3 runuser getent timeout; do command -v "$cmd" >/dev/null; done
-pkg-config --exists liburing
-# Enterprise Linux has it switched off
+# Enterprise Linux 8 has none, so the modes for it do not start
+if ! grep -qw io_uring_mmap /proc/kallsyms; then
+  printf '%s\n' 'mode: enforce' 'io_uring: {mode: audit}' 'destinations: {d: [{proto: tcp, address: 192.0.2.254, ports: any}]}' >/opt/uring.yaml
+  if build/identity-guard service start --config /opt/uring.yaml 2>/root/uring.log; then exit 1; fi
+  grep 'require io_uring LSM hooks' /root/uring.log
+  echo "io_uring test passed: this kernel has none"
+  exit 0
+fi
+# Enterprise Linux 9 and 10 have it switched off
 if [[ -e /proc/sys/kernel/io_uring_disabled ]]; then sysctl -q kernel.io_uring_disabled=0; fi
+pkg-config --exists liburing
 getent passwd nobody >/dev/null
 [[ -x build/identity-guard ]] || { echo "run make first"; exit 1; }
 dir="$(mktemp -d "${TEST_PARENT:-/opt}/identity-guard-uring.XXXXXX")"
@@ -26,7 +34,6 @@ install -m 0755 build/identity-guard "$dir/guard"
 cc -O2 -Wall -Wextra -Werror test/lab/uring-client.c $(pkg-config --cflags --libs liburing) -o "$dir/a"
 chmod 0755 "$dir/a"
 for name in b unlisted; do install -m 0755 "$dir/a" "$dir/$name"; done
-for name in a b unlisted; do build/identity-guard process seal "$dir/$name"; done
 hash="$(sha256sum "$dir/a" | cut -d' ' -f1)"
 cat > "$dir/base.yaml" <<YAML
 destinations:

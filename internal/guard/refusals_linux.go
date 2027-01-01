@@ -3,6 +3,7 @@
 package guard
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/binary"
@@ -35,13 +36,17 @@ const (
 
 // reasons are the words for enum reason in C.
 var reasons = map[uint32]string{
-	1: "no policy",
-	2: "port",
-	3: "protocol",
-	4: "real and effective user differ",
-	5: "not known",
-	6: "denied",
+	1:           "no policy",
+	2:           "port",
+	3:           "protocol",
+	4:           "real and effective user differ",
+	5:           "not known",
+	6:           "denied",
+	reasonWrite: "write",
 }
+
+// reasonWrite is that of a write to a program that has policies.
+const reasonWrite = 7
 
 // refusalKey is what makes refusals the same. Like refusal, it has the layout of
 // the map in C.
@@ -50,7 +55,7 @@ type refusalKey struct {
 	Dev      uint32
 	UID      uint32
 	EUID     uint32
-	IP       [16]byte // IPv4 as ::ffff:a.b.c.d, zero if not known
+	IP       [16]byte // IPv4 as ::ffff:a.b.c.d, zero if not known, and for reasonWrite a FileID
 	Port     uint32
 	Reason   uint32
 	Gen      uint32
@@ -83,6 +88,8 @@ type source interface {
 	Total() (uint64, error)
 	// One returns the refusals with this key, and false if there are none any more.
 	One(k refusalKey) (refusal, bool)
+	// Path is that of a program that has policies.
+	Path(id identity.FileID) string
 	// Each calls f for all that the kernel still has.
 	Each(f func(refusalKey, refusal)) error
 }
@@ -100,7 +107,7 @@ type reporter struct {
 	source  source
 	message string
 	log     *slog.Logger
-	program func(k refusalKey, r refusal) string
+	who     func(k refusalKey, r refusal) string // the program that was refused
 
 	reported map[refusalKey]refusal // as they were when they were last reported
 	total    uint64                 // at the last summary
@@ -115,7 +122,7 @@ func newReporter(s source, observe bool, log *slog.Logger) *reporter {
 	if observe {
 		message = "would be refused"
 	}
-	return &reporter{source: s, message: message, log: log, program: program,
+	return &reporter{source: s, message: message, log: log, who: whoever,
 		reported: map[refusalKey]refusal{}, linesOf: map[origin]int{}}
 }
 
@@ -150,7 +157,7 @@ func (r *reporter) report(k refusalKey, now refusal) {
 	if reason == "" {
 		reason = strconv.FormatUint(uint64(k.Reason), 10)
 	}
-	attrs = append(attrs, "program", r.program(k, now), "pid", now.PID, "target", k.target())
+	attrs = append(attrs, "program", r.who(k, now), "pid", now.PID, "target", r.target(k))
 	if k.Protocol != 0 {
 		attrs = append(attrs, "protocol", protocolName(k.Protocol))
 	}
@@ -202,8 +209,13 @@ func (r *reporter) summary() error {
 	return nil
 }
 
-// target is the address and port for people.
-func (k refusalKey) target() string {
+// target is the address and port for people, or the file that was not to be written.
+func (r *reporter) target(k refusalKey) string {
+	if k.Reason == reasonWrite {
+		var id identity.FileID
+		_, _ = binary.Decode(k.IP[:], binary.NativeEndian, &id) // it has this size
+		return cmp.Or(r.source.Path(id), "not known")
+	}
 	ip := netip.AddrFrom16(k.IP).Unmap()
 	if ip.IsUnspecified() {
 		return "not known"
@@ -230,9 +242,9 @@ func userName(uid uint32) string {
 	return u.Username
 }
 
-// program is the path of the program that was refused. The process may be gone, or
+// whoever is the path of the program that was refused. The process may be gone, or
 // run another program by now: then it is the name of the file as the kernel has it.
-func program(k refusalKey, r refusal) string {
+func whoever(k refusalKey, r refusal) string {
 	link := filepath.Join("/proc", strconv.FormatUint(uint64(r.PID), 10), "exe")
 	if path, err := os.Readlink(link); err == nil {
 		if f, err := os.Open(link); err == nil { //nolint:gosec // only to ask what it is
@@ -252,7 +264,7 @@ func program(k refusalKey, r refusal) string {
 
 // kernel is the source of a policy that is loaded.
 type kernel struct {
-	refusals, refused *ebpf.Map
+	refusals, refused, programs *ebpf.Map
 }
 
 func (s kernel) Total() (n uint64, err error) {
@@ -262,6 +274,13 @@ func (s kernel) Total() (n uint64, err error) {
 
 func (s kernel) One(k refusalKey) (r refusal, ok bool) {
 	return r, s.refusals.Lookup(k, &r) == nil
+}
+
+func (s kernel) Path(id identity.FileID) string {
+	var path [pathSize]byte
+	_ = s.programs.Lookup(id, &path) // if it is not there, neither is its path
+	text, _, _ := bytes.Cut(path[:], []byte{0})
+	return string(text)
 }
 
 func (s kernel) Each(f func(refusalKey, refusal)) error {

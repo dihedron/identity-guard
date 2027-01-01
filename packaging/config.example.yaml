@@ -1,4 +1,4 @@
-# Put the sum that "identity-guard process seal FILE" prints in the place of the words
+# Put the sum that "sha256sum FILE" prints in the place of the words
 # below: until then "identity-guard config check" fails.
 
 # enforce: refuse whatever no policy allows. This is the default.

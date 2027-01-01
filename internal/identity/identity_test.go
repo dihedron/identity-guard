@@ -7,12 +7,12 @@ import (
 	"crypto/sha256"
 	"debug/elf"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -81,7 +81,6 @@ func TestVerifyRefuses(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// without fs-verity, as no test can switch it on everywhere
 		if _, err := verify(f, fmt.Sprintf("%x", sha256.Sum256([]byte("\x7fELF"))), false); err == nil {
 			t.Errorf("mode %v: accepted", mode)
 		}
@@ -130,23 +129,75 @@ func FuzzLoadsLibraries(f *testing.F) {
 	f.Fuzz(func(_ *testing.T, file []byte) { _, _ = loadsLibraries(bytes.NewReader(file)) })
 }
 
-// TestSealError has the words that somebody can act on.
-func TestSealError(t *testing.T) {
-	for errno, want := range map[unix.Errno]string{
-		unix.EOPNOTSUPP: "tune2fs -O verity", unix.ENOTTY: "XFS", unix.EINVAL: "-b 4096",
-		unix.ETXTBSY: "writing", unix.EIO: "switch on fs-verity",
-	} {
-		if err := sealError(errno); !strings.Contains(err.Error(), want) || !errors.Is(err, errno) {
-			t.Errorf("%v: %v", errno, err)
+// TestUnchanged needs a file system with leases, as all of Linux itself are.
+func TestUnchanged(t *testing.T) {
+	const text = "a program"
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
+	path := filepath.Join(t.TempDir(), "program")
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path) //nolint:gosec // its own
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	expect := func(when, want string) {
+		t.Helper()
+		if err := Unchanged(f, sum); (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", when, err)
 		}
 	}
+	expect("nobody writes", "")
+	expect("a second time", "")
+
+	w, err := os.OpenFile(path, os.O_RDWR, 0) //nolint:gosec // its own
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect("open for writing", "open for writing")
+	memory, err := unix.Mmap(int(w.Fd()), 0, len(text), unix.PROT_WRITE, unix.MAP_SHARED)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	expect("only in memory", "open for writing")
+	memory[0] = 'A'
+	if err := unix.Munmap(memory); err != nil {
+		t.Fatal(err)
+	}
+	expect("changed", "sha256 mismatch")
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// somebody who was there for an instant
+	if w, err = os.OpenFile(path, os.O_RDWR, 0); err != nil { //nolint:gosec // its own
+		t.Fatal(err)
+	}
+	time.AfterFunc(50*time.Millisecond, func() { _ = w.Close() })
+	expect("open for an instant", "")
+	_ = f.Close()
+	expect("closed", "find out whether")
 }
 
-// TestSealRefuses has what needs no root: what Seal does is tried in the lab.
-func TestSealRefuses(t *testing.T) {
-	for path, want := range map[string]string{"program": "absolute", "/etc/passwd": "must be executable", "/nowhere/program": "no such file"} {
-		if _, _, err := Seal(path); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("%s: %v", path, err)
+func TestSupported(t *testing.T) {
+	for magic, want := range map[int64]bool{
+		unix.EXT4_SUPER_MAGIC: true, unix.XFS_SUPER_MAGIC: true,
+		unix.BTRFS_SUPER_MAGIC: false, unix.OVERLAYFS_SUPER_MAGIC: false, unix.NFS_SUPER_MAGIC: false, unix.TMPFS_MAGIC: false,
+	} {
+		if err := supported(magic); (err == nil) != want {
+			t.Errorf("%x: %v", magic, err)
 		}
+	}
+	f, err := os.Open("/proc/self/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkFileSystem(f); err == nil || !strings.Contains(err.Error(), "neither ext4 nor XFS") {
+		t.Errorf("/proc: %v", err)
+	}
+	_ = f.Close()
+	if err := checkFileSystem(f); err == nil {
+		t.Error("a closed file was accepted")
 	}
 }

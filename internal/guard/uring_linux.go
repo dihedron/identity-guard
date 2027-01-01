@@ -27,8 +27,10 @@ const (
 	uringDropped     = 2
 )
 
-var basePrograms = []string{"mg_file_permission", "mg_file_receive", "mg_recvmsg", "mg_sendmsg", "mg_connect"}
-var baseMaps = []string{"settings", "protected", "policies", "refusals", "refused", "refusal_events"}
+// writePrograms keep the programs as they are. They come first, before the sums are computed.
+var writePrograms = []string{"mg_file_open", "mg_path_truncate"}
+var basePrograms = append(slices.Clone(writePrograms), "mg_file_permission", "mg_file_receive", "mg_recvmsg", "mg_sendmsg", "mg_connect")
+var baseMaps = []string{"programs", "settings", "protected", "policies", "refusals", "refused", "refusal_events"}
 var uringPrograms = []string{"mg_uring_sqpoll", "mg_uring_override"}
 var uringMaps = []string{"uring_mode", "uring_stats", "uring_events"}
 

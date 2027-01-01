@@ -6,4 +6,4 @@
 | [roadmap.md](roadmap.md) | Approved: the stages on the way to 0.1.0 |
 | [visibility.md](visibility.md) | Built: stage 1, refusals in the log and a mode that only observes |
 | [destinations.md](destinations.md) | Built: stage 2, several addresses and IPv6 |
-| [udp.md](udp.md) | Proposed: stage 2b, names and time over UDP |
+| [udp.md](udp.md) | Later, after 0.1.0: names and time over UDP |

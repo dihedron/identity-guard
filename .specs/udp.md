@@ -1,6 +1,6 @@
-# Stage 2b: names and time over UDP
+# Names and time over UDP
 
-- **Status:** Proposed, 2027-01-01
+- **Status:** Later, after 0.1.0. Not needed on OpenStack, which has its DNS at other addresses as a rule
 - **Related specs:** [roadmap.md](roadmap.md), [destinations.md](destinations.md), [identity-guard.md](identity-guard.md)
 
 ## 1. Goal

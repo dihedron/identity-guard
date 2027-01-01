@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 [[ "$(id -u)" == 0 ]] || { echo "run as root on a disposable Linux VM"; exit 1; }
-for cmd in fsverity python3 runuser getent; do command -v "$cmd" >/dev/null; done
+for cmd in python3 runuser getent; do command -v "$cmd" >/dev/null; done
 getent passwd nobody >/dev/null
 getent passwd daemon >/dev/null
 [[ -x build/identity-guard ]] || { echo "run make first"; exit 1; }
@@ -22,12 +22,11 @@ cleanup() {
 }
 trap cleanup EXIT
 install -m 0755 build/identity-guard "$dir/guard"
-CGO_ENABLED=0 go build -buildvcs=false -o "$dir/a" ./test/lab/client
-chmod 0755 "$dir/a"
+install -m 0755 build/client "$dir/a"
 for name in b c unlisted; do
   install -m 0755 "$dir/a" "$dir/$name"
 done
-for name in a b c unlisted; do fsverity enable "$dir/$name"; done
+for name in a b c unlisted; do build/identity-guard process seal "$dir/$name"; done
 
 hash="$(sha256sum "$dir/a" | cut -d' ' -f1)"
 cat > "$dir/config.yaml" <<YAML
@@ -73,7 +72,7 @@ YAML
 grep -qE "^second +daemon +$dir/c +allow +tcp +fd00:6967::3 +18079, 18080$" "$dir/table"
 grep -qE "^shared +daemon +any +deny +tcp +127.0.0.5 +18080$" "$dir/table"
 grep -qE "^closed +\(everyone\) +closed +tcp +127.0.0.4 +any$" "$dir/table"
-python3 test/lab/model.py "$dir/config.yaml" >"$dir/matrix"
+python3 test/lab/model.py <"$dir/config.yaml" >"$dir/matrix"
 sed "s/$hash/$(printf '%064d' 0)/g" "$dir/config.yaml" > "$dir/bad.yaml"
 if "$dir/guard" config check --config "$dir/bad.yaml"; then
   echo "bad SHA-256 accepted"; exit 1

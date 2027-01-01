@@ -1,6 +1,6 @@
 # Stage 4: more systems, and an easier setup
 
-- **Status:** Approved, 2027-01-01
+- **Status:** Built, approved 2027-01-01. The module of section 5 is in the library, sidera-module-library
 - **Related specs:** [roadmap.md](roadmap.md), [policies.md](policies.md), [persistence.md](persistence.md)
 
 ## 1. Goal

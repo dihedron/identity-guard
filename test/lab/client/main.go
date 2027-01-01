@@ -225,6 +225,9 @@ func measureConnections() error {
 func ready(fd int, events int16) error {
 	poll := []unix.PollFd{{Fd: int32(fd), Events: events}}
 	n, err := unix.Poll(poll, 3000)
+	for errors.Is(err, unix.EINTR) { // a signal of the runtime of Go
+		n, err = unix.Poll(poll, 3000)
+	}
 	if err != nil {
 		return err
 	}

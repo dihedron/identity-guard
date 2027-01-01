@@ -1,6 +1,7 @@
 # Gitleaks configuration: the default rules, plus an allowlist for paths that
 # git ignores and that "make secrets" still sees when it scans the working
-# tree: the build output.
+# tree: the build output, and the virtual machine of "make lab-arm64" (its disk, and
+# the key made for it).
 title = "identity-guard"
 
 [extend]
@@ -8,4 +9,4 @@ useDefault = true
 
 [allowlist]
 description = "git-ignored build output"
-paths = ['''(^|/)dist/''', '''(^|/)coverage\.txt$''']
+paths = ['''(^|/)dist/''', '''(^|/)build/arm64/''', '''(^|/)coverage\.txt$''']

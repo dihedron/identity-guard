@@ -5,12 +5,15 @@ package identity
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"debug/elf"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -99,14 +102,15 @@ func OpenProtected(path string) (*os.File, error) {
 	return nil, fmt.Errorf("invalid file path")
 }
 
-// Verify requires fs-verity before computing the ordinary SHA-256 of the entire
-// executable. While the file is open, no other one can get its inode.
-func Verify(path, expected string) (*os.File, FileID, error) {
+// Verify checks that the program has the sum expected and is sealed with fs-verity, so
+// that it keeps it. It also fails unless dynamic says whether the program loads shared
+// libraries. While the file is open, no other one can get its inode.
+func Verify(path, expected string, dynamic bool) (*os.File, FileID, error) {
 	f, err := OpenProtected(path)
 	if err != nil {
 		return nil, FileID{}, err
 	}
-	id, err := verify(f, expected)
+	id, err := verify(f, expected, dynamic)
 	if err != nil {
 		_ = f.Close()
 		return nil, FileID{}, fmt.Errorf("%s: %w", path, err)
@@ -115,41 +119,122 @@ func Verify(path, expected string) (*os.File, FileID, error) {
 }
 
 // verify does the checks of Verify on the open file.
-func verify(f *os.File, expected string) (FileID, error) {
+func verify(f *os.File, expected string, dynamic bool) (FileID, error) {
+	p, err := inspect(f)
+	if err != nil {
+		return p.id, err
+	}
+	if !p.sealed {
+		return p.id, fmt.Errorf("it is not sealed with fs-verity: run identity-guard process seal")
+	}
+	if p.dynamic && !dynamic {
+		return p.id, fmt.Errorf("it loads shared libraries, which nobody verifies: use one that is linked statically, or accept it with dynamic: true")
+	}
+	if dynamic && !p.dynamic {
+		return p.id, fmt.Errorf("it loads no shared libraries: take out dynamic: true")
+	}
+	return p.id, checkSHA256(f, expected)
+}
+
+// program is what inspect finds out about a file.
+type program struct {
+	id      FileID
+	sealed  bool // with fs-verity
+	dynamic bool // it loads shared libraries
+}
+
+// inspect fails for a file that no policy can be for, sealed or not.
+func inspect(f *os.File) (program, error) {
+	var p program
 	var st unix.Stat_t
 	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
-		return FileID{}, err
+		return p, err
 	}
 	if st.Mode&0111 == 0 || st.Nlink != 1 || st.Mode&(unix.S_ISUID|unix.S_ISGID) != 0 {
-		return FileID{}, fmt.Errorf("must be executable, single-linked and not setuid/setgid")
+		return p, fmt.Errorf("must be executable, single-linked and not setuid/setgid")
+	}
+	var err error
+	if p.dynamic, err = loadsLibraries(f); err != nil {
+		return p, err
+	}
+	if err := checkDevice(f); err != nil {
+		return p, err
+	}
+	if p.id, err = ID(f); err != nil {
+		return p, err
+	}
+	if p.id.Gen, err = unix.IoctlGetUint32(int(f.Fd()), ioctlGeneration); err != nil {
+		return p, fmt.Errorf("its file system has no generation of an inode: use another one, such as ext4: %w", err)
 	}
 	flags, err := unix.IoctlGetInt(int(f.Fd()), unix.FS_IOC_GETFLAGS)
 	if err != nil {
-		return FileID{}, fmt.Errorf("cannot verify fs-verity status: %w", err)
+		return p, fmt.Errorf("find out whether it is sealed: %w", err)
 	}
-	if flags&fsVerityFlag == 0 {
-		return FileID{}, fmt.Errorf("fs-verity must be enabled before loading policy")
-	}
+	p.sealed = flags&fsVerityFlag != 0
+	return p, nil
+}
+
+// loadsLibraries says whether a program names an interpreter: the kernel starts that
+// one, and it loads the shared libraries. It fails for anything but an ELF file.
+func loadsLibraries(r io.ReaderAt) (bool, error) {
 	var magic [4]byte
-	if _, err := f.ReadAt(magic[:], 0); err != nil || magic != [4]byte{0x7f, 'E', 'L', 'F'} {
-		return FileID{}, fmt.Errorf("only ELF executables are supported (no scripts)")
+	if _, err := r.ReadAt(magic[:], 0); err != nil || magic != [4]byte{0x7f, 'E', 'L', 'F'} {
+		return false, fmt.Errorf("only ELF executables are supported (no scripts)")
 	}
-	if err := checkSHA256(f, expected); err != nil {
-		return FileID{}, err
-	}
-	if err := checkDevice(f); err != nil {
-		return FileID{}, err
-	}
-	id, err := ID(f)
+	file, err := elf.NewFile(r)
 	if err != nil {
-		return id, err
+		return false, fmt.Errorf("read its ELF header: %w", err)
 	}
-	gen, err := unix.IoctlGetUint32(int(f.Fd()), ioctlGeneration)
+	return slices.ContainsFunc(file.Progs, func(p *elf.Prog) bool { return p.Type == elf.PT_INTERP }), nil
+}
+
+// Seal seals a program with fs-verity, if it is not yet, after the same checks as
+// Verify. It returns the sum of the file, and whether it loads shared libraries.
+// Nobody can undo it: a sealed file can only be replaced.
+func Seal(path string) (sum string, dynamic bool, err error) {
+	f, err := OpenProtected(path)
 	if err != nil {
-		return id, fmt.Errorf("its file system has no generation of an inode: use another one, such as ext4: %w", err)
+		return "", false, err
 	}
-	id.Gen = gen
-	return id, nil
+	defer func() { _ = f.Close() }()
+	p, err := inspect(f)
+	if err == nil && !p.sealed {
+		err = seal(f)
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("%s: %w", path, err)
+	}
+	h := sha256.New() // only now the content cannot change
+	if _, err := io.Copy(h, f); err != nil {
+		return "", false, fmt.Errorf("read %s: %w", path, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), p.dynamic, nil
+}
+
+// seal switches fs-verity on for a file.
+func seal(f *os.File) error {
+	arg := unix.FsverityEnableArg{Version: 1, Hash_algorithm: unix.FS_VERITY_HASH_ALG_SHA256, Block_size: 4096}
+	// #nosec G103 -- the kernel takes the argument by its address
+	_, _, errno := unix.Syscall(unix.SYS_IOCTL, f.Fd(), unix.FS_IOC_ENABLE_VERITY, uintptr(unsafe.Pointer(&arg)))
+	if errno == 0 || errno == unix.EEXIST {
+		return nil
+	}
+	return sealError(errno)
+}
+
+// sealError says what to do about an error of the kernel.
+func sealError(errno unix.Errno) error {
+	switch errno {
+	case unix.EOPNOTSUPP:
+		return fmt.Errorf("fs-verity is not switched on for its file system: on ext4, run tune2fs -O verity on the device: %w", errno)
+	case unix.ENOTTY:
+		return fmt.Errorf("its file system has no fs-verity, as XFS: put the program on another one, such as ext4: %w", errno)
+	case unix.EINVAL:
+		return fmt.Errorf("fs-verity needs a file system with blocks of 4 KiB, which mkfs.ext4 makes with -b 4096: %w", errno)
+	case unix.ETXTBSY:
+		return fmt.Errorf("somebody has it open for writing: %w", errno)
+	}
+	return fmt.Errorf("switch on fs-verity: %w", errno)
 }
 
 // checkSHA256 fails unless r has the checksum expected, in hexadecimal digits.

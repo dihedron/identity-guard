@@ -4,8 +4,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 [[ "$(id -u)" == 0 ]] || { echo "run as root on a disposable VM"; exit 1; }
-for cmd in cc pkg-config fsverity python3 runuser getent timeout; do command -v "$cmd" >/dev/null; done
+for cmd in cc pkg-config python3 runuser getent timeout; do command -v "$cmd" >/dev/null; done
 pkg-config --exists liburing
+# Enterprise Linux has it switched off
+if [[ -e /proc/sys/kernel/io_uring_disabled ]]; then sysctl -q kernel.io_uring_disabled=0; fi
 getent passwd nobody >/dev/null
 [[ -x build/identity-guard ]] || { echo "run make first"; exit 1; }
 dir="$(mktemp -d "${TEST_PARENT:-/opt}/identity-guard-uring.XXXXXX")"
@@ -24,7 +26,7 @@ install -m 0755 build/identity-guard "$dir/guard"
 cc -O2 -Wall -Wextra -Werror test/lab/uring-client.c $(pkg-config --cflags --libs liburing) -o "$dir/a"
 chmod 0755 "$dir/a"
 for name in b unlisted; do install -m 0755 "$dir/a" "$dir/$name"; done
-for name in a b unlisted; do fsverity enable "$dir/$name"; done
+for name in a b unlisted; do build/identity-guard process seal "$dir/$name"; done
 hash="$(sha256sum "$dir/a" | cut -d' ' -f1)"
 cat > "$dir/base.yaml" <<YAML
 destinations:
@@ -33,8 +35,8 @@ destinations:
     - {proto: tcp, address: "fd00:6967::2", ports: [18080]}
 users: {root: {name: root}, nobody: {name: nobody}}
 processes:
-  a: {path: "$dir/a", sha256: "$hash"}
-  b: {path: "$dir/b", sha256: "$hash"}
+  a: {path: "$dir/a", sha256: "$hash", dynamic: true}
+  b: {path: "$dir/b", sha256: "$hash", dynamic: true}
 policies:
   - {process: a, user: root, destination: echo, action: allow}
   - {process: b, user: root, destination: echo, action: allow}

@@ -8,9 +8,11 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"syscall"
 
 	command "github.com/dihedron/identity-guard/internal/command/config"
@@ -129,6 +131,11 @@ func announce(c config.Config) {
 	}
 	for _, p := range c.Wide() {
 		slog.Warn("a policy allows more than one process of one user", "process", p.Process, "user", p.User, "destination", p.Destination)
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Processes)) {
+		if c.Processes[name].Dynamic {
+			slog.Warn("a program loads shared libraries, which are not verified", "process", name)
+		}
 	}
 	for _, name := range c.Closed() {
 		slog.Info("nobody may reach this destination", "destination", name)

@@ -3,7 +3,7 @@
 Prints a line for each: the verdict, the user, the program, and an address and port.
 It is a second opinion on the kernel: it shares no code with identity-guard.
 
-    python3 model.py CONFIG
+    python3 model.py <CONFIG
 """
 import ipaddress
 import itertools
@@ -40,8 +40,7 @@ def verdict(config, user, program, address, port):
     return "allowed" if actions == {"allow"} else "denied"
 
 
-with open(sys.argv[1]) as f:
-    config = yaml.safe_load(f)
+config = yaml.safe_load(sys.stdin)
 for case in itertools.product(USERS, PROGRAMS, PLACES, PORTS):
     user, program, address, port = case
     print(verdict(config, *case), user, program, f"{address}:{port}")

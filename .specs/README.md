@@ -9,4 +9,4 @@
 | [udp.md](udp.md) | Later, after 0.1.0: names and time over UDP |
 | [policies.md](policies.md) | Built: stage 2b, the configuration in four lists |
 | [persistence.md](persistence.md) | Built: stage 3, the policy stays in force without the service |
-| [systems.md](systems.md) | Approved: stage 4, more systems and an easier setup |
+| [systems.md](systems.md) | Built: stage 4, more systems and an easier setup |

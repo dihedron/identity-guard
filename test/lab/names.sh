@@ -9,7 +9,22 @@ cd "$(dirname "$0")/../.."
 dir="$(mktemp -d /opt/identity-guard-names.XXXXXX)"
 chmod 0755 "$dir"
 pids=()
-cleanup() { for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done; }
+cleanup() {
+	[[ "$?" == 0 ]] || why
+	for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+}
+# why shows what a lookup depends on, for a test that failed
+why() {
+	set +e
+	echo "--- the test failed"
+	ps -o pid,stat,args -p "$(IFS=,; echo "${pids[*]}")"
+	ip netns exec service ss -lun
+	ip -br address
+	ip -6 neighbour
+	"$dir/client" -address "[$server]:18080"
+	unshare -m bash -c 'mount --bind "$1" /etc/resolv.conf; cat /etc/resolv.conf; time getent -s hosts:dns ahostsv4 one.test; echo "status $?"' - "$dir/resolv.conf"
+	journalctl --no-pager -o cat --since -5min | grep -E "avc:|dnsmasq" | tail -n 5
+}
 trap cleanup EXIT
 install -m 0755 build/identity-guard "$dir/guard"
 install -m 0755 build/client "$dir/client"

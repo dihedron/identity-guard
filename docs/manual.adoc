@@ -301,7 +301,7 @@ The configuration and the programs are read at the start, so every change needs 
 . Run `identity-guard config check`.
 . Run `systemctl restart identity-guard`.
 
-The addresses stay closed meanwhile: the new policies come into force beside the old ones, which then go. For an instant both are asked, and a program needs to be allowed by both. An upgrade of the package works the same way.
+The addresses stay closed meanwhile: the new policies come into force beside the old ones, which then go. For an instant both are asked, and a program needs to be allowed by both. When the log says `enforcing`, the old ones are gone. An upgrade of the package works the same way.
 
 If anything is wrong with the configuration, the service does not start, and the policies of before stay in force as they were.
 

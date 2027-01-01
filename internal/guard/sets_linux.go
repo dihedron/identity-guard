@@ -103,7 +103,8 @@ func (s *Sets) InForce() (bool, error) {
 }
 
 // replace lets load make a new set in a directory, and then removes the others. If
-// load fails, what it made is removed, and the others stay.
+// load fails, what it made is removed, and the others stay. It returns when the kernel
+// asks only the new set: until then something that only this one allows is refused.
 func (s *Sets) replace(log *slog.Logger, load func(dir string) error) error {
 	old, err := list(s.root)
 	if err != nil {
@@ -116,20 +117,25 @@ func (s *Sets) replace(log *slog.Logger, load func(dir string) error) error {
 	if err := load(dir); err != nil {
 		return errors.Join(err, os.RemoveAll(dir))
 	}
+	var hooks []ebpf.ProgramID
 	for _, set := range old {
+		hooks = append(hooks, hooksOf(set)...)
 		if state, err := read(set); err == nil && state.Refused > 0 {
 			log.Info("refusals of the policies before", "count", state.Refused, "since", state.Since.Format(time.RFC3339))
 		}
 		if err := os.RemoveAll(set); err != nil {
 			// both are in force, which refuses more and not less
 			log.Error("the policies of before are still there", "error", err)
+			return nil
 		}
+	}
+	if err := gone(hooks); err != nil {
+		log.Error("the policies of before are still asked, too", "error", err)
 	}
 	return nil
 }
 
-// Remove takes all policies out of the kernel, and returns when they are gone. The
-// kernel removes the hooks an instant after their names.
+// Remove takes all policies out of the kernel, and returns when they are gone.
 func (s *Sets) Remove() error {
 	sets, err := list(s.root)
 	if err != nil {
@@ -143,6 +149,12 @@ func (s *Sets) Remove() error {
 	if err != nil {
 		return err
 	}
+	return gone(hooks)
+}
+
+// gone waits for the kernel to remove hooks that have no name any more, which it does
+// an instant later.
+func gone(hooks []ebpf.ProgramID) error {
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		hooks = slices.DeleteFunc(hooks, func(id ebpf.ProgramID) bool {
 			p, err := ebpf.NewProgramFromID(id)

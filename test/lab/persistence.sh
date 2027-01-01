@@ -68,6 +68,8 @@ pids+=("$allowed" "$denied")
 for i in $(seq 50); do
 	finish TERM
 	start "$([[ $((i % 2)) -eq 0 ]] && echo good || echo other)"
+	# what only the new policies allow works as soon as they are in force
+	[[ $((i % 2)) -eq 0 ]] || "$dir/a" -address 127.0.0.2:18079 >/dev/null
 done
 echo "RESTARTS 50, with a change each"
 for _ in $(seq 50); do finish KILL; start good; done

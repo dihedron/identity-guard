@@ -1,5 +1,5 @@
-# Put the sum that sha256sum prints for the sealed program (fsverity enable) in the
-# place of the words below: until then "identity-guard config check" fails.
+# Put the sum that "identity-guard process seal FILE" prints in the place of the words
+# below: until then "identity-guard config check" fails.
 
 # enforce: refuse whatever no policy allows. This is the default.
 # observe: refuse nothing, and log what would be refused. Begin with it.
@@ -16,7 +16,8 @@ destinations:
 users:
   spire: {name: spire}
 
-# With what.
+# With what. A program that loads shared libraries is refused, as nobody verifies them,
+# unless its line also says dynamic: true.
 processes:
   openstack-plugin:
     path: /opt/spire/plugins/openstack-agent-plugin

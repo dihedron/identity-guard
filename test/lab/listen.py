@@ -2,7 +2,7 @@
 
 Those of IPv6, except ::1, are in the network namespace that addresses.sh makes.
 """
-import os
+import ctypes
 import socket
 import socketserver
 import threading
@@ -40,6 +40,9 @@ def listen(hosts):
 
 listen(HERE)
 with open("/run/netns/service") as namespace:
-    os.setns(namespace.fileno())
+    # os.setns is new in Python 3.12, and Enterprise Linux 9 has an older one
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.setns(namespace.fileno(), 0) != 0:
+        raise OSError(ctypes.get_errno(), "setns")
 listen(SERVICE)
 threading.Event().wait()

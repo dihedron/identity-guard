@@ -69,8 +69,9 @@ type User struct {
 
 // Process is a program, and the sum that its file must have.
 type Process struct {
-	Path   string `yaml:"path"`
-	SHA256 string `yaml:"sha256"`
+	Path    string `yaml:"path"`
+	SHA256  string `yaml:"sha256"`
+	Dynamic bool   `yaml:"dynamic"` // it loads shared libraries, and that is accepted
 }
 
 // Policy says whether a process of a user may reach a destination. Each is a name

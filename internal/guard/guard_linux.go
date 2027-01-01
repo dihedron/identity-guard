@@ -82,7 +82,7 @@ func Verify(c config.Config, drop func(error)) (*Verified, error) {
 	ids, badProcesses := map[string]identity.FileID{}, map[string]error{}
 	for _, name := range slices.Sorted(maps.Keys(c.Processes)) {
 		p := c.Processes[name]
-		f, id, err := identity.Verify(p.Path, p.SHA256)
+		f, id, err := identity.Verify(p.Path, p.SHA256, p.Dynamic)
 		if err != nil {
 			badProcesses[name] = fmt.Errorf("process %q: %w", name, err)
 			continue

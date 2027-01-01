@@ -51,7 +51,7 @@
 * `internal/guard` - Loads the policy, fills its maps, attaches it, and reports the events of io_uring.
 * `pkg/metadata` - The build metadata injected at link time.
 * `docs` - The manual.
-* `test/lab` - The lab: `lab.sh` makes the machines, `inside.sh` runs on them, and `tcp.sh`, `io-uring.sh`, `visibility.sh` and `package.sh` are the suites.
+* `test/lab` - The lab: `lab.sh` makes the machines, `inside.sh` runs on them, `system.sh` has what differs between the systems, `arm64.sh` emulates a machine, and `tcp.sh`, `io-uring.sh`, `visibility.sh` and `package.sh` are the suites.
 * `.specs/` - Specifications.
 * `packaging/` - The unit, the example of the configuration, the script that makes the signing key, and its public half.
 * `*.mk` - The build: `go.mk`, `help.mk` and `release.mk` are identical in sidera, raphael, veho and ligo (keep them in sync with those copies); `Makefile` and `custom.mk` hold this project's settings and targets. Run `make help`.

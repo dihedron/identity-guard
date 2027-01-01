@@ -3,7 +3,11 @@
 package identity
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"debug/elf"
+	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -59,10 +63,10 @@ func TestOpenProtected(t *testing.T) {
 }
 
 func TestVerifyRefuses(t *testing.T) {
-	if _, _, err := Verify("/nowhere/program", ""); err == nil {
+	if _, _, err := Verify("/nowhere/program", "", false); err == nil {
 		t.Error("a program that is not there was accepted")
 	}
-	if _, _, err := Verify("/etc/passwd", ""); err == nil || !strings.Contains(err.Error(), "must be executable") {
+	if _, _, err := Verify("/etc/passwd", "", false); err == nil || !strings.Contains(err.Error(), "must be executable") {
 		t.Errorf("a file that is not executable: %v", err)
 	}
 	for _, mode := range []os.FileMode{0o644, 0o755, 0o755 | os.ModeSetuid} {
@@ -78,9 +82,71 @@ func TestVerifyRefuses(t *testing.T) {
 			t.Fatal(err)
 		}
 		// without fs-verity, as no test can switch it on everywhere
-		if _, err := verify(f, fmt.Sprintf("%x", sha256.Sum256([]byte("\x7fELF")))); err == nil {
+		if _, err := verify(f, fmt.Sprintf("%x", sha256.Sum256([]byte("\x7fELF"))), false); err == nil {
 			t.Errorf("mode %v: accepted", mode)
 		}
 		_ = f.Close()
+	}
+}
+
+// header is a small ELF file with the types of segments given, and no more.
+func header(types ...elf.ProgType) []byte {
+	var b bytes.Buffer
+	h := elf.Header64{
+		Ident: [elf.EI_NIDENT]byte{0x7f, 'E', 'L', 'F', byte(elf.ELFCLASS64), byte(elf.ELFDATA2LSB), byte(elf.EV_CURRENT)},
+		Type:  uint16(elf.ET_DYN), Machine: uint16(elf.EM_X86_64), Version: uint32(elf.EV_CURRENT),
+		Phoff: 64, Ehsize: 64, Phentsize: 56, Phnum: uint16(len(types)),
+	}
+	_ = binary.Write(&b, binary.LittleEndian, h)
+	for _, t := range types {
+		_ = binary.Write(&b, binary.LittleEndian, elf.Prog64{Type: uint32(t)})
+	}
+	return b.Bytes()
+}
+
+func TestLoadsLibraries(t *testing.T) {
+	for name, c := range map[string]struct {
+		file []byte
+		want bool
+		err  string
+	}{
+		"static":     {header(elf.PT_LOAD), false, ""},
+		"static PIE": {header(elf.PT_LOAD, elf.PT_DYNAMIC), false, ""},
+		"dynamic":    {header(elf.PT_LOAD, elf.PT_INTERP, elf.PT_DYNAMIC), true, ""},
+		"script":     {[]byte("#!/bin/sh\n"), false, "no scripts"},
+		"empty":      {nil, false, "no scripts"},
+		"cut off":    {header(elf.PT_LOAD)[:80], false, "ELF header"},
+	} {
+		got, err := loadsLibraries(bytes.NewReader(c.file))
+		if got != c.want || (c.err == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), c.err) {
+			t.Errorf("%s: %v %v", name, got, err)
+		}
+	}
+}
+
+func FuzzLoadsLibraries(f *testing.F) {
+	f.Add(header(elf.PT_LOAD, elf.PT_INTERP))
+	f.Add([]byte("#!/bin/sh\n"))
+	f.Fuzz(func(_ *testing.T, file []byte) { _, _ = loadsLibraries(bytes.NewReader(file)) })
+}
+
+// TestSealError has the words that somebody can act on.
+func TestSealError(t *testing.T) {
+	for errno, want := range map[unix.Errno]string{
+		unix.EOPNOTSUPP: "tune2fs -O verity", unix.ENOTTY: "XFS", unix.EINVAL: "-b 4096",
+		unix.ETXTBSY: "writing", unix.EIO: "switch on fs-verity",
+	} {
+		if err := sealError(errno); !strings.Contains(err.Error(), want) || !errors.Is(err, errno) {
+			t.Errorf("%v: %v", errno, err)
+		}
+	}
+}
+
+// TestSealRefuses has what needs no root: what Seal does is tried in the lab.
+func TestSealRefuses(t *testing.T) {
+	for path, want := range map[string]string{"program": "absolute", "/etc/passwd": "must be executable", "/nowhere/program": "no such file"} {
+		if _, _, err := Seal(path); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", path, err)
+		}
 	}
 }

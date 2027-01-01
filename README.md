@@ -24,7 +24,17 @@ There is no proxy: an allowed program talks to the real service. The decision is
 
 ## Status
 
-Not released yet: 0.1.0 comes when everything in the [roadmap](.specs/roadmap.md) is built and tested. It works on Debian 13 (kernel 6.12) and Ubuntu 24.04 (kernel 6.8): `make lab` tries it there.
+Not released yet: 0.1.0 comes when everything in the [roadmap](.specs/roadmap.md) is built and tested. `make lab` tries it on these systems:
+
+| System | Kernel | What to know |
+| --- | --- | --- |
+| Debian 13 | 6.12 | |
+| Ubuntu 26.04 | 7.0 | |
+| Ubuntu 24.04 | 6.8 | Needs a boot parameter for `bpf` |
+| Enterprise Linux 10 (Rocky Linux) | 6.12 | Needs a small ext4 file system for the programs. SELinux stays enforcing |
+| Enterprise Linux 9 (AlmaLinux) | 5.14 | The same; tried without SELinux |
+
+On arm64 a part of the tests runs, on an emulated Debian 13 (`make lab-arm64`).
 
 Known limits:
 
@@ -33,7 +43,7 @@ Known limits:
 
 ## Install
 
-It needs Linux 6.1 or later, or Enterprise Linux 9, with `bpf` among the active security modules (`cat /sys/kernel/security/lsm`; Ubuntu 24.04 needs a boot parameter for it, which the manual has), and a file system with fs-verity for the programs, such as ext4.
+It needs Linux 6.1 or later, or Enterprise Linux 9, with `bpf` among the active security modules (`cat /sys/kernel/security/lsm`; Ubuntu 24.04 needs a boot parameter for it, which the manual has), and a file system with fs-verity for the programs, such as ext4. The manual has what to do where the disk is XFS.
 
 Until the first release, build the packages from the source. You need Go, goreleaser and golangci-lint:
 
@@ -45,10 +55,9 @@ sudo apt install ./dist/identity-guard_*_linux_amd64.deb
 ## Use
 
 ```bash
-# the program: of root, and sealed, so that nobody can change it any more
+# the program: of root, and sealed, so that nobody can change it any more. Take one that is linked statically
 sudo install -D -o root -g root -m 0755 agent /opt/metadata-clients/agent
-sudo fsverity enable /opt/metadata-clients/agent
-sha256sum /opt/metadata-clients/agent
+sudo identity-guard process seal /opt/metadata-clients/agent   # prints its line for the configuration
 
 # the policies
 sudo install -m 0600 /etc/identity-guard/config.example.yaml /etc/identity-guard/config.yaml
@@ -68,6 +77,7 @@ level=WARN msg="would be refused" user=root uid=0 program=/usr/bin/curl pid=4211
 | Command | What it does |
 | --- | --- |
 | `identity-guard config check [-c FILE]` | Checks the configuration, the users and the programs, and loads nothing |
+| `identity-guard process seal FILE` | Seals a program, so that it can only be replaced, and prints its line for the configuration |
 | `identity-guard service start [-c FILE]` | Puts the policies into force, and reports refusals. They stay when it stops |
 | `identity-guard policy show` | What is in force now, as the kernel has it |
 | `identity-guard policy remove` | Takes the policies out of the kernel: what they protect is open then |

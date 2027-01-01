@@ -7,6 +7,8 @@
 set -euo pipefail
 export PATH="$PATH:/usr/sbin"
 [[ "$(id -u)" == 0 ]] || { echo "run as root on a disposable Linux VM"; exit 1; }
+# shellcheck source=test/lab/system.sh
+. /root/source/test/lab/system.sh
 conf=/etc/identity-guard/config.yaml
 clients=/opt/metadata-clients
 
@@ -26,10 +28,10 @@ expect() {
 step=$1
 case "$step" in
 0)
-	dpkg -i /root/identity-guard.deb >/dev/null
+	install_package
 	install -d -m 0755 "$clients"
 	for name in agent other; do install -m 0755 /root/agent "$clients/$name.new"; mv "$clients/$name.new" "$clients/$name"; done
-	fsverity enable "$clients/agent"
+	identity-guard process seal "$clients/agent"
 	cat >"$conf" <<-YAML
 		destinations: {metadata: [{proto: tcp, address: 192.0.2.254, ports: [80]}]}
 		users: {root: {name: root}}
@@ -49,7 +51,7 @@ case "$step" in
 		[Unit]
 		DefaultDependencies=no
 		After=network-pre.target local-fs.target
-		Before=network.target systemd-networkd.service
+		Before=network.target systemd-networkd.service NetworkManager.service
 		[Service]
 		Type=oneshot
 		TimeoutStartSec=30
@@ -66,7 +68,7 @@ case "$step" in
 	identity-guard policy show
 	# nobody asked for the network before
 	ready="$(systemctl show identity-guard -p ActiveEnterTimestampMonotonic --value)"
-	for unit in systemd-networkd cloud-init-local; do
+	for unit in systemd-networkd NetworkManager cloud-init-local; do
 		began="$(systemctl show "$unit" -p ExecMainStartTimestampMonotonic --value)"
 		[[ "$began" == 0 || "$began" -gt "$ready" ]] || { echo "$unit began before identity-guard was ready"; exit 1; }
 	done
@@ -81,15 +83,12 @@ case "$step" in
 	expect 4 3
 	grep -q 'the last good one is used' <<<"$(journalctl -b -u identity-guard --no-pager)"
 	install -m 0600 /root/good.yaml "$conf"
-	# shellcheck disable=SC2016 # GRUB expands it
-	echo 'GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX identity_guard=off"' >/etc/default/grub.d/99-zz-off.cfg
-	update-grub >/dev/null 2>&1
+	add_parameter identity_guard=off
 	;;
 4) # the way out
 	expect 4 4
 	if systemctl is-active identity-guard; then exit 1; fi
-	rm /etc/default/grub.d/99-zz-off.cfg
-	update-grub >/dev/null 2>&1
+	remove_parameter identity_guard=off
 	# a new machine, which has to wait for cloud-init
 	systemctl enable identity-guard-first-boot 2>/dev/null
 	mv /var/lib/cloud/data/instance-id /root/instance-id
@@ -103,7 +102,8 @@ case "$step" in
 	;;
 6) # the same machine again
 	expect 4 3
-	apt-get remove -y -qq identity-guard >/dev/null
+	no_denials
+	remove_package
 	code=0
 	"$clients/other" -address 192.0.2.254:80 2>/dev/null || code=$?
 	[[ "$code" == 4 ]]

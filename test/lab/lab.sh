@@ -2,14 +2,19 @@
 # Runs the policy for real, on virtual machines that it makes and deletes: the
 # tests load programs into the kernel, so they never run on your own machine.
 #
-#   test/lab/lab.sh [IMAGE...]      (default: Debian 13 and Ubuntu 24.04)
+#   test/lab/lab.sh [IMAGE...]      (default: the five systems that are supported)
 #
 # Each image gets a machine, and they run side by side, with 2 GiB of memory each.
-# An image needs cloud-init, apt and GRUB. The listeners of the tests are on addresses
-# of the machine itself: no real metadata service is asked. The logs are in build/lab,
-# and so is the coverage of the unit tests and the suites together.
+# An image needs cloud-init, and apt with GRUB or dnf with grubby. The listeners of the
+# tests are on addresses of the machine itself: no real metadata service is asked. The
+# logs are in build/lab, and so is the coverage of the unit tests and the suites together.
 #
-# It takes the deb of amd64 from dist: "make lab" makes it first.
+# local:sidera-rocky10 is an image that we made: Rocky Linux 10 for virtual machines
+# from rockylinux.org, with the agent of LXD. It has XFS and SELinux, as the system has
+# after an installation; the images of linuxcontainers.org have neither.
+#
+# It takes the packages of amd64 from dist: "make lab" makes them first. The tests are
+# built here, so that the machines need no Go.
 #
 # LXD_PROJECT, LXD_NETWORK and LXD_POOL say where the machines go (default: those
 # of the profile "default"). KEEP=1 leaves the machines there, to look at them.
@@ -17,7 +22,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 images=("$@")
-[[ ${#images[@]} -gt 0 ]] || images=(images:debian/13/cloud ubuntu:24.04)
+[[ ${#images[@]} -gt 0 ]] || images=(images:debian/13/cloud ubuntu:24.04 ubuntu:26.04 images:almalinux/9/cloud local:sidera-rocky10)
 lxc() { command lxc --project "${LXD_PROJECT:-default}" "$@" </dev/null; }
 where=()
 [[ -z "${LXD_NETWORK:-}" ]] || where+=(--network "$LXD_NETWORK")
@@ -30,8 +35,9 @@ up() { for _ in $(seq 90); do lxc exec "$1" -- true 2>/dev/null && return; sleep
 try() {
 	lxc launch "$1" "$2" --vm -c limits.cpu=4 -c limits.memory=2GiB "${where[@]}"
 	up "$2"
-	lxc file push -q "$work/source.tar" "$work/go.tar" test/lab/inside.sh "$2/root/"
+	lxc file push -q "$work/source.tar" test/lab/inside.sh "$2/root/"
 	lxc file push -q "${deb[0]}" "$2/root/identity-guard.deb"
+	lxc file push -q "${rpm[0]}" "$2/root/identity-guard.rpm"
 	local status=0
 	lxc exec "$2" -- bash /root/inside.sh prepare || status=$?
 	if [[ "$status" -eq 10 ]]; then
@@ -46,7 +52,9 @@ try() {
 		lxc exec "$2" -- bash /root/source/test/lab/boot.sh "$step"
 		[[ "$step" -eq 6 ]] || { lxc restart "$2"; up "$2"; }
 	done
-	lxc file pull -q "$2/root/coverage.txt" "$work/$2.coverage"
+	mkdir "$work/$2"
+	lxc file pull -q -r "$2/root/coverage" "$work/$2/"
+	go tool covdata textfmt -i="$work/$2/coverage" -o "$work/$2.coverage"
 }
 
 vms=() pids=()
@@ -57,11 +65,13 @@ cleanup() {
 }
 trap cleanup EXIT
 deb=(dist/identity-guard_*_linux_amd64.deb)
-[[ -f "${deb[0]}" ]] || { echo "no deb in dist: run make snapshot first" >&2; exit 1; }
+rpm=(dist/identity-guard_*_linux_amd64.rpm)
+[[ -f "${deb[0]}" && -f "${rpm[0]}" ]] || { echo "no packages in dist: run make snapshot first" >&2; exit 1; }
 work=build/lab
 mkdir -p "$work"
-git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf "$work/source.tar"
-tar -C "$(go env GOROOT)" -chf "$work/go.tar" .
+CGO_ENABLED=0 go build -buildvcs=false -cover -coverpkg=./... -o build/identity-guard ./cmd/identity-guard
+CGO_ENABLED=0 go build -buildvcs=false -o build/client ./test/lab/client
+tar -cf "$work/source.tar" test/lab build/identity-guard build/client
 
 for i in "${!images[@]}"; do
 	vms+=("identity-guard-$$-$i")

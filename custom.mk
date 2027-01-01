@@ -39,6 +39,10 @@ check-bpf: bpf ## fail if the policy in Git is not what its source gives
 lab: snapshot ## run the policy for real on virtual machines made for it and deleted afterwards (test/lab, needs LXD)
 	@test/lab/lab.sh
 
+.PHONY: lab-arm64
+lab-arm64: ## run two suites of the lab on an emulated arm64 machine (needs Docker, slow)
+	@test/lab/arm64.sh
+
 .PHONY: compile
 compile: lint go-dev ## build for the default linux/amd64 platform
 

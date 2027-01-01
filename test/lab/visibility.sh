@@ -11,9 +11,9 @@ pids=()
 cleanup() { for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done; }
 trap cleanup EXIT
 install -m 0755 build/identity-guard "$dir/guard"
-CGO_ENABLED=0 go build -buildvcs=false -o "$dir/a" ./test/lab/client
+install -m 0755 build/client "$dir/a"
 install -m 0755 "$dir/a" "$dir/unlisted"
-fsverity enable "$dir/a"
+build/identity-guard process seal "$dir/a"
 sum="$(sha256sum "$dir/a" | cut -d' ' -f1)"
 for mode in enforce observe; do
 	cat >"$dir/$mode.yaml" <<-YAML

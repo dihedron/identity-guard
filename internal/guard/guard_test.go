@@ -5,13 +5,14 @@ package guard
 import (
 	"bytes"
 	"encoding/binary"
+	"log/slog"
 	"net/netip"
 	"os"
 	"strings"
 	"testing"
 
-	"example.com/metadata-guard/internal/config"
 	"github.com/cilium/ebpf"
+	"github.com/dihedron/identity-guard/internal/config"
 )
 
 func TestMapABI(t *testing.T) {
@@ -26,12 +27,12 @@ func TestMapABI(t *testing.T) {
 	}
 }
 
-// Set MG_BPF_OBJECT after building the eBPF ELF to check the loader contract
+// Set IG_BPF_OBJECT after building the eBPF ELF to check the loader contract
 // without privileges. The kernel verifier and attachments still require a VM.
 func TestObjectABI(t *testing.T) {
-	path := os.Getenv("MG_BPF_OBJECT")
+	path := os.Getenv("IG_BPF_OBJECT")
 	if path == "" {
-		t.Skip("set MG_BPF_OBJECT to the compiled eBPF ELF")
+		t.Skip("set IG_BPF_OBJECT to the compiled eBPF ELF")
 	}
 	spec, err := ebpf.LoadCollectionSpec(path)
 	if err != nil {
@@ -132,9 +133,11 @@ func TestUringEventABI(t *testing.T) {
 	if err != nil || got != e {
 		t.Fatalf("got %+v err=%v", got, err)
 	}
-	for _, field := range []string{"kind=override_creds", "action=deny", "tgid=123", "uid=1000", "comm=\"test-worker\"", "requested_uid=0"} {
-		if !strings.Contains(got.String(), field) {
-			t.Fatalf("missing %s: %s", field, got)
+	var line bytes.Buffer
+	slog.New(slog.NewTextHandler(&line, nil)).Info("event", got.attrs()...)
+	for _, field := range []string{"kind=override_creds", "action=deny", "tgid=123", "uid=1000", "comm=test-worker", "requested_uid=0"} {
+		if !strings.Contains(line.String(), field) {
+			t.Fatalf("missing %s: %s", field, line.String())
 		}
 	}
 	if _, err := decodeUringEvent(b.Bytes()[:47]); err == nil {

@@ -2,16 +2,16 @@
 # Run ONLY on a disposable Linux VM with fs-verity and the BPF LSM active.
 # Targets loopback TCP listeners, never a cloud metadata endpoint.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 [[ "$(id -u)" == 0 ]] || { echo "run as root on a disposable Linux VM"; exit 1; }
 for cmd in fsverity python3 runuser getent; do command -v "$cmd" >/dev/null; done
 getent passwd nobody >/dev/null
 getent passwd daemon >/dev/null
-[[ -x build/metadata-guard && -f build/guard.bpf.o ]] || { echo "run make first"; exit 1; }
+[[ -x build/identity-guard && -f build/guard.bpf.o ]] || { echo "run make first"; exit 1; }
 
 # Override if /opt's filesystem does not support fs-verity.
 test_parent="${TEST_PARENT:-/opt}"
-dir="$(mktemp -d "$test_parent/metadata-guard-test.XXXXXX")"
+dir="$(mktemp -d "$test_parent/identity-guard-test.XXXXXX")"
 chmod 0755 "$dir"
 guard_pid=""
 mock_pid=""
@@ -21,9 +21,9 @@ cleanup() {
   rm -rf "$dir"
 }
 trap cleanup EXIT
-install -m 0755 build/metadata-guard "$dir/guard"
+install -m 0755 build/identity-guard "$dir/guard"
 install -m 0644 build/guard.bpf.o "$dir/guard.bpf.o"
-CGO_ENABLED=0 go build -buildvcs=false -o "$dir/a" ./tests/client
+CGO_ENABLED=0 go build -buildvcs=false -o "$dir/a" ./test/lab/client
 chmod 0755 "$dir/a"
 for name in b c unlisted; do
   install -m 0755 "$dir/a" "$dir/$name"
@@ -42,9 +42,9 @@ users:
   nobody: [c]
   daemon: [b, c]
 YAML
-"$dir/guard" -config "$dir/config.yaml" -check
+"$dir/guard" config check --config "$dir/config.yaml"
 sed "s/$hash/$(printf '%064d' 0)/g" "$dir/config.yaml" > "$dir/bad.yaml"
-if "$dir/guard" -config "$dir/bad.yaml" -check; then
+if "$dir/guard" config check --config "$dir/bad.yaml"; then
   echo "bad SHA-256 accepted"; exit 1
 fi
 
@@ -89,14 +89,14 @@ if [[ "$("$dir/unlisted" -address '[::ffff:127.0.0.2]:18080' 2>/dev/null || true
 fi
 
 start_guard() {
-  "$dir/guard" -config "$1" -bpf-object "$dir/guard.bpf.o" > "$dir/guard.log" 2>&1 &
+  "$dir/guard" service start --config "$1" --bpf-object "$dir/guard.bpf.o" > "$dir/guard.log" 2>&1 &
   guard_pid=$!
   for _ in $(seq 1 100); do
     if ! kill -0 "$guard_pid" 2>/dev/null; then cat "$dir/guard.log"; exit 1; fi
-    if grep -q 'enforcing ' "$dir/guard.log"; then break; fi
+    if grep -q 'msg=enforcing ' "$dir/guard.log"; then break; fi
     sleep .1
   done
-  grep -q 'enforcing ' "$dir/guard.log" || { cat "$dir/guard.log"; exit 1; }
+  grep -q 'msg=enforcing ' "$dir/guard.log" || { cat "$dir/guard.log"; exit 1; }
 }
 stop_guard() {
   kill "$guard_pid"

@@ -1,3 +1,5 @@
+//go:build linux
+
 // Test helper for a disposable VM. Only uses the supplied literal TCP address.
 // Exit 3 specifically means a new connection was denied with EPERM.
 package main
@@ -44,7 +46,7 @@ func main() {
 		}
 		fail(err, 4)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	if *handoff != "" {
 		if err := delegate(f, *handoff, *via, *expectDeny, *childUID, *childGID); err != nil {
 			fail(err, 5)
@@ -163,13 +165,13 @@ func delegate(f *os.File, path, via string, deny bool, uid, gid int) error {
 	}
 	parent := os.NewFile(uintptr(pair[0]), "rights-sender")
 	child := os.NewFile(uintptr(pair[1]), "rights-receiver")
-	defer parent.Close()
-	defer child.Close()
+	defer func() { _ = parent.Close() }()
+	defer func() { _ = child.Close() }()
 	cmd.ExtraFiles = []*os.File{child}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	child.Close()
+	_ = child.Close()
 	n, err := unix.SendmsgN(int(parent.Fd()), []byte("f"), unix.UnixRights(int(f.Fd())), nil, 0)
 	if err != nil || n != 1 {
 		_ = cmd.Process.Kill()
@@ -294,7 +296,7 @@ func exerciseIO(fd int, deny bool) error {
 	if err != nil {
 		return err
 	}
-	defer src.Close()
+	defer func() { _ = src.Close() }()
 	offset := int64(0)
 	n, err = unix.Sendfile(fd, int(src.Fd()), &offset, 1)
 	if err := check("sendfile", int64(n), err); err != nil {
@@ -313,8 +315,7 @@ func exerciseIO(fd int, deny bool) error {
 	if err := unix.Pipe2(pipe, unix.O_CLOEXEC); err != nil {
 		return err
 	}
-	defer unix.Close(pipe[0])
-	defer unix.Close(pipe[1])
+	defer func() { _, _ = unix.Close(pipe[0]), unix.Close(pipe[1]) }()
 	if _, err := unix.Write(pipe[1], []byte("s")); err != nil {
 		return err
 	}

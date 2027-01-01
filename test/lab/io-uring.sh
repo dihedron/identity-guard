@@ -2,13 +2,13 @@
 # Only run in a disposable, privileged Linux VM. Uses loopback exclusively.
 # Additional test dependency: liburing-dev + C compiler + pkg-config.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 [[ "$(id -u)" == 0 ]] || { echo "run as root on a disposable VM"; exit 1; }
 for cmd in cc pkg-config fsverity python3 runuser getent timeout; do command -v "$cmd" >/dev/null; done
 pkg-config --exists liburing
 getent passwd nobody >/dev/null
-[[ -x build/metadata-guard && -f build/guard.bpf.o ]] || { echo "run make first"; exit 1; }
-dir="$(mktemp -d "${TEST_PARENT:-/opt}/metadata-guard-uring.XXXXXX")"
+[[ -x build/identity-guard && -f build/guard.bpf.o ]] || { echo "run make first"; exit 1; }
+dir="$(mktemp -d "${TEST_PARENT:-/opt}/identity-guard-uring.XXXXXX")"
 chmod 0755 "$dir"
 guard_pid=""
 mock_pid=""
@@ -19,9 +19,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-install -m 0755 build/metadata-guard "$dir/guard"
+install -m 0755 build/identity-guard "$dir/guard"
 install -m 0644 build/guard.bpf.o "$dir/guard.bpf.o"
-cc -O2 -Wall -Wextra -Werror tests/uring-client.c $(pkg-config --cflags --libs liburing) -o "$dir/a"
+cc -O2 -Wall -Wextra -Werror test/lab/uring-client.c $(pkg-config --cflags --libs liburing) -o "$dir/a"
 chmod 0755 "$dir/a"
 for name in b unlisted; do install -m 0755 "$dir/a" "$dir/$name"; done
 for name in a b unlisted; do fsverity enable "$dir/$name"; done
@@ -81,14 +81,14 @@ else
 fi
 
 start_guard() {
-  "$dir/guard" -config "$1" -bpf-object "$dir/guard.bpf.o" > "$dir/guard.log" 2>&1 &
+  "$dir/guard" service start --config "$1" --bpf-object "$dir/guard.bpf.o" > "$dir/guard.log" 2>&1 &
   guard_pid=$!
   for _ in $(seq 1 100); do
     if ! kill -0 "$guard_pid" 2>/dev/null; then cat "$dir/guard.log"; exit 1; fi
-    if grep -q 'enforcing ' "$dir/guard.log"; then break; fi
+    if grep -q 'msg=enforcing ' "$dir/guard.log"; then break; fi
     sleep .1
   done
-  grep -q 'enforcing ' "$dir/guard.log" || { cat "$dir/guard.log"; exit 1; }
+  grep -q 'msg=enforcing ' "$dir/guard.log" || { cat "$dir/guard.log"; exit 1; }
 }
 stop_guard() {
   kill "$guard_pid"
@@ -137,7 +137,7 @@ for _ in $(seq 1 50); do
 done
 grep -q 'kind=override_creds action=observe' "$dir/guard.log"
 stop_guard
-grep -q 'io_uring summary mode=audit' "$dir/guard.log"
+grep -q 'msg="io_uring summary" mode=audit' "$dir/guard.log"
 
 start_guard "$dir/strict.yaml"
 allow "$dir/unlisted" normal
@@ -150,7 +150,7 @@ for _ in $(seq 1 50); do
 done
 grep -q 'kind=override_creds action=deny' "$dir/guard.log"
 stop_guard
-grep -q 'io_uring summary mode=strict' "$dir/guard.log"
+grep -q 'msg="io_uring summary" mode=strict' "$dir/guard.log"
 # Restrictions detach along with the TCP policy.
 allow "$dir/unlisted" personality
 echo "io_uring mode tests passed (SQPOLL tested=$have_sqpoll)"

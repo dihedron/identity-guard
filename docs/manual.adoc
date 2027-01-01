@@ -1,0 +1,233 @@
+= The identity-guard Manual
+Andrea Funtò
+:doctype: book
+:lang: en
+:toc:
+:toclevels: 2
+:title-page:
+:source-highlighter: rouge
+:description: How to decide which programs reach the metadata service of a cloud machine
+
+[preface]
+== About this manual
+
+It describes identity-guard version {revnumber}, built on {revdate}: https://github.com/dihedron/identity-guard[].
+
+A cloud machine finds its configuration, and often credentials, at the address `169.254.169.254`. Every process on the machine can ask there. identity-guard lets in only the processes of the users that you choose, running the programs that you choose.
+
+* <<Setup>> takes you from a machine to a policy in force.
+* <<Operation>> is about changes, the log, and what to do when something is refused.
+* <<Architecture and design>> says how it works and what it does not cover.
+
+Copyright © 2027 Andrea Funtò. identity-guard is under the AGPL-3.0, and its part that runs in the kernel under the GPL-2.0.
+
+== Setup
+
+=== What the machine needs
+
+* Linux 6.1 or later, on x86-64 or arm64, with the types of the kernel in `/sys/kernel/btf/vmlinux`.
+* `bpf` among the active security modules.
+* A file system with fs-verity for the programs that get access, such as ext4 or f2fs.
+* Users in `/etc/passwd`. Those of a directory service are not found.
+
+[source,bash]
+----
+uname -r
+test -r /sys/kernel/btf/vmlinux && echo "types: yes"
+cat /sys/kernel/security/lsm
+----
+
+If `bpf` is not in the last line, add it to what is there, with the parameter `lsm=` of the kernel, and restart the machine. With GRUB, in `/etc/default/grub`, followed by `update-grub`:
+
+[source,bash]
+----
+GRUB_CMDLINE_LINUX="lsm=lockdown,capability,landlock,yama,apparmor,bpf"
+----
+
+Keep the modules that your machine already has: one that is not in the list is off.
+
+On ext4, fs-verity is a feature that you switch on once for the file system. Kernels older than that feature then mount it read-only, and GRUB has to know it if `/boot` is on it: try it on a copy of the machine first.
+
+[source,bash]
+----
+sudo tune2fs -O verity "$(findmnt -no SOURCE /)"
+----
+
+=== Who uses the service today
+
+Without a grant a program is refused, and this includes the ones that the cloud put there. Look for them before you begin: `cloud-init`, the agent of the cloud, and tools that fetch credentials, such as the command line of the cloud.
+
+A grant is for a program in the ELF format. For a script the program is the interpreter, and a grant for an interpreter is a grant for every script: write a small program instead that asks for the one thing that is needed.
+
+=== The programs
+
+Each program gets a directory and a file that only root can write, and is then sealed with fs-verity. Nobody can change a sealed file, not even root; it can only be replaced, and a replacement has no grant.
+
+[source,bash]
+----
+sudo install -d -o root -g root -m 0755 /opt/metadata-clients
+sudo install -o root -g root -m 0755 agent /opt/metadata-clients/agent
+sudo fsverity enable /opt/metadata-clients/agent
+sha256sum /opt/metadata-clients/agent
+----
+
+Take the sum that `sha256sum` prints, not the digest of `fsverity`. Symbolic links, files with a second hard link, and setuid or setgid files are refused.
+
+Prefer programs that are linked statically. The libraries of the others are not verified.
+
+=== The policy
+
+[source,bash]
+----
+sudo install -m 0600 /etc/identity-guard/config.example.yaml /etc/identity-guard/config.yaml
+sudoedit /etc/identity-guard/config.yaml
+sudo identity-guard config check
+----
+
+.config.yaml
+[source,yaml]
+----
+target:
+  address: 169.254.169.254
+  port: 80
+executables:
+  agent:
+    path: /opt/metadata-clients/agent
+    sha256: "<64 digits from sha256sum>"
+users:
+  root: [agent]
+----
+
+.The fields of the configuration
+[cols="2,1,4",options="header"]
+|===
+| Field | Default | Meaning
+
+| `target.address`
+| `169.254.169.254`
+| The IPv4 address to protect
+
+| `target.port`
+| `80`
+| The TCP port for those who have a grant. The others at this address are closed to everybody. `0` opens all of them to those who have a grant
+
+| `io_uring.mode`
+| `compatible`
+| See <<io_uring>>
+
+| `executables.NAME`
+|
+| A program: its `path` and its `sha256`
+
+| `users.NAME`
+|
+| The programs with which this user may reach the address
+|===
+
+A field that the program does not know is an error, and so is a program that no user has.
+
+=== The service
+
+[source,bash]
+----
+sudo systemctl enable --now identity-guard
+sudo journalctl -u identity-guard
+----
+
+The policy is in force when the log says `enforcing`. Try both sides: a program with a grant, and one without.
+
+[source,bash]
+----
+sudo -u nobody curl http://169.254.169.254/
+----
+
+`curl` has to fail with "Operation not permitted", or with its own words for a connection that failed.
+
+== Operation
+
+=== Changing the policy or a program
+
+The configuration and the programs are read at the start, so every change needs a restart. A new version of a program is a new file, with its own seal and its own sum:
+
+. Install the new file beside the old one, and seal it.
+. Put its path and its sum into the configuration.
+. Run `identity-guard config check`.
+. Run `systemctl restart identity-guard`.
+
+During the restart the address is open to everybody, for a moment.
+
+=== When the service does not run
+
+The policy ends with the service. systemd starts the service again after a failure, and gives up after a few failures in a row, as when the configuration or a program is wrong: `config check` says why. If the address must stay closed at such times too, close it with a firewall rule as well.
+
+=== When a program is refused
+
+It gets the error `EPERM`, "Operation not permitted". The log of identity-guard does not mention it. Look at these, in this order:
+
+. Is it this user? Both the real and the effective user have to be the one in the configuration.
+. Is it this file? A copy is another file. So is the version that an update installed after the start.
+. Does the program start another one that makes the connection? Then that one needs the grant.
+. Is it the port in the configuration?
+
+=== io_uring
+
+Programs can hand their input and output to the kernel with io_uring. The checks apply there too. Two features of io_uring let the kernel work on behalf of a program in another way: a thread of the kernel that polls for work (SQPOLL), and credentials that a program registered earlier. The mode says what happens to them, on the whole machine and not only for the protected address:
+
+`compatible`:: Nothing. This is the default.
+`audit`:: Their use is reported in the log.
+`strict`:: Their use is refused and reported. Some databases and storage programs use SQPOLL: run `audit` for some days first.
+
+`audit` and `strict` need a kernel that has the two hooks, and do not start without them. The log has at most ten events in five seconds; the summary line that follows has the full count.
+
+=== The command line
+
+`identity-guard config check [-c FILE]`:: Checks the configuration, the users and the programs, and loads nothing. Needs root.
+`identity-guard service start [-c FILE] [-o OBJECT]`:: Puts the policy in force until `SIGINT` or `SIGTERM`. This is what the unit of systemd runs.
+`identity-guard version [-v] [-u]`:: Prints the version. `-v` adds the build, and `-u` asks GitHub for a newer release.
+
+The exit status is 0 for success, 1 for a failure and 3 for a wrong command line.
+
+== Architecture and design
+
+=== The two halves
+
+The *loader* is a program in Go. It reads the configuration, verifies the programs, loads the policy into the kernel and then waits. It never sees a connection.
+
+The *policy* is a set of small eBPF programs in C, attached to the security hooks of the kernel, where SELinux and AppArmor have theirs. It makes each decision, and it has two tables to do so: the address and port, and the grants. Both are frozen before the policy is attached.
+
+=== A decision
+
+. Is this a socket, and is its peer, or the address that is asked for, the protected one? If not, the policy has nothing to say.
+. Is it TCP, and the port of the configuration? If not, refused.
+. Are the real and the effective user the same?
+. Is there a grant for this user and the file that this process runs? The file is known by its device and its inode.
+
+If the kernel cannot tell one of these, the answer is no. If another security module said no before, that stands.
+
+.Where the kernel asks
+[cols="1,3",options="header"]
+|===
+| Hook | When
+
+| `socket_connect` | A program opens a connection
+| `socket_sendmsg` | It sends, which can also open a connection (TCP Fast Open)
+| `socket_recvmsg` | It receives
+| `file_receive` | It gets an open socket from another process
+| `file_permission` | It reads or writes a socket as a file, also with `sendfile` and `splice`
+|===
+
+The process that acts is the one that is checked, and not the one that opened the connection. Connections from before the start are checked as well.
+
+=== Why a file can be trusted
+
+The sum in the configuration is compared once, at the start. fs-verity then guarantees that the content stays the same, and the loader keeps the file open so that its inode cannot go to another file. The configuration, the policy and the programs have to be in directories that only root can write.
+
+=== What it does not cover
+
+* *An administrator of the machine.* Who can load eBPF programs or change the network can take the policy away.
+* *What a program with a grant does.* If it can be made to run the code or pass on the answers of somebody else, the grant works for them too. Keep such programs small, and never give a grant to a shell.
+* *Other ways to the service:* another address, a relay on another machine, or packets that a privileged process makes itself.
+* *Every path through the kernel.* The policy covers the hooks above, which the tests try on real kernels. Parts of the kernel that do not ask these hooks are not covered.
+* *Connections that are already open* are not closed. They are of no more use to a process without a grant.
+
+Use it together with a firewall, and with version 2 of the metadata service, or what your cloud has like it.

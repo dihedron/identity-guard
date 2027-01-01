@@ -8,14 +8,13 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"strings"
 	"time"
 
-	"example.com/metadata-guard/internal/config"
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/ringbuf"
+	"github.com/dihedron/identity-guard/internal/config"
 )
 
 // Keep these values in sync with guard.bpf.c.
@@ -67,7 +66,8 @@ func selectPrograms(spec *ebpf.CollectionSpec, mode config.UringMode) ([]string,
 	return names, nil
 }
 
-// Fixed ABI: u64, six u32s, 16 bytes of comm = 48 bytes.
+// uringEvent is what the kernel reports of a request, as in C: a u64, six u32s
+// and 16 bytes of comm, 48 bytes.
 type uringEvent struct {
 	PidTgid       uint64
 	UID           uint32
@@ -93,7 +93,8 @@ func decodeUringEvent(sample []byte) (uringEvent, error) {
 	return event, nil
 }
 
-func (e uringEvent) String() string {
+// attrs are the fields of an event for the log.
+func (e uringEvent) attrs() []any {
 	kind := "sqpoll"
 	if e.Kind == uringOverride {
 		kind = "override_creds"
@@ -102,15 +103,17 @@ func (e uringEvent) String() string {
 	if e.Denied != 0 {
 		action = "deny"
 	}
-	comm := strings.TrimRight(string(e.Comm[:]), "\x00")
-	s := fmt.Sprintf("kind=%s action=%s tgid=%d tid=%d uid=%d euid=%d comm=%q",
-		kind, action, uint32(e.PidTgid>>32), uint32(e.PidTgid), e.UID, e.EUID, comm)
-	if e.Kind == uringOverride {
-		s += fmt.Sprintf(" requested_uid=%d requested_euid=%d", e.RequestedUID, e.RequestedEUID)
+	out := []any{
+		"kind", kind, "action", action, "tgid", uint32(e.PidTgid >> 32), "tid", uint32(e.PidTgid), //nolint:gosec // the two halves
+		"uid", e.UID, "euid", e.EUID, "comm", strings.TrimRight(string(e.Comm[:]), "\x00"),
 	}
-	return s
+	if e.Kind == uringOverride {
+		out = append(out, "requested_uid", e.RequestedUID, "requested_euid", e.RequestedEUID)
+	}
+	return out
 }
 
+// uringStats are the counters, by uringSQPoll, uringOverride and uringDropped.
 type uringStats [3]uint64
 
 func (g *Guard) readUringStats() (uringStats, error) {
@@ -146,10 +149,10 @@ func (g *Guard) Wait(ctx context.Context) {
 	report := func() {
 		stats, err := g.readUringStats()
 		if err != nil {
-			log.Printf("io_uring mode=%s stats error: %v", g.mode, err)
+			g.log.Error("io_uring: the counters cannot be read", "mode", g.mode, "error", err)
 		} else if stats != previous || suppressed != 0 {
-			log.Printf("io_uring summary mode=%s sqpoll=%d override_creds=%d ring_dropped=%d log_suppressed=%d",
-				g.mode, stats[uringSQPoll], stats[uringOverride], stats[uringDropped], suppressed)
+			g.log.Info("io_uring summary", "mode", g.mode, "sqpoll", stats[uringSQPoll], "override_creds", stats[uringOverride],
+				"ring_dropped", stats[uringDropped], "log_suppressed", suppressed)
 			previous = stats
 		}
 		printed, suppressed = 0, 0
@@ -178,7 +181,7 @@ func (g *Guard) Wait(ctx context.Context) {
 			continue
 		}
 		if err != nil {
-			log.Printf("io_uring mode=%s event reader error; continuing enforcement and counter monitoring: %v", g.mode, err)
+			g.log.Error("io_uring: no more single events, only the counters; the policy stays in force", "mode", g.mode, "error", err)
 			reader = nil
 			continue
 		}
@@ -186,7 +189,7 @@ func (g *Guard) Wait(ctx context.Context) {
 		if err != nil {
 			// Malformed events are diagnostics, not authorization decisions.
 			if printed < maxSamples {
-				log.Printf("io_uring invalid event: %v", err)
+				g.log.Warn("io_uring: an event is not understood", "error", err)
 				printed++
 			} else {
 				suppressed++
@@ -194,7 +197,7 @@ func (g *Guard) Wait(ctx context.Context) {
 			continue
 		}
 		if printed < maxSamples {
-			log.Printf("io_uring event mode=%s %s", g.mode, event)
+			g.log.Info("io_uring event", append([]any{"mode", g.mode}, event.attrs()...)...)
 			printed++
 		} else {
 			suppressed++

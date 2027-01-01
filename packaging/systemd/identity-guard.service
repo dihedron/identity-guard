@@ -1,12 +1,12 @@
 [Unit]
-Description=Executable- and UID-based metadata direct TCP guard
+Description=Decides which users and programs reach the metadata service
 After=network.target
 Before=multi-user.target
 
 [Service]
 Type=simple
 User=root
-ExecStart=/usr/local/sbin/metadata-guard -config /etc/metadata-guard/config.yaml
+ExecStart=/usr/bin/identity-guard service start
 Restart=on-failure
 RestartSec=1s
 # The daemon must run in the initial host user namespace with BPF/LSM privileges.

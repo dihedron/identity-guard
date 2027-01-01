@@ -1,0 +1,344 @@
+// Test helper for a disposable VM. Only uses the supplied literal TCP address.
+// Exit 3 specifically means a new connection was denied with EPERM.
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"net/netip"
+	"os"
+	"os/exec"
+	"strconv"
+	"syscall"
+
+	"golang.org/x/sys/unix"
+)
+
+func main() {
+	address := flag.String("address", "127.0.0.2:18080", "literal TCP address:port")
+	fastOpen := flag.Bool("fast-open", false, "attempt TCP Fast Open using sendto")
+	checkIO := flag.Bool("io", false, "test socket I/O against the echo listener")
+	handoff := flag.String("handoff", "", "exec this test client with a connected socket")
+	via := flag.String("via", "inherit", "inherit or rights")
+	child := flag.String("child", "", "internal test mode, consume fd 3")
+	expectDeny := flag.Bool("expect-deny", false, "require the child to be denied")
+	childUID := flag.Int("child-uid", -1, "optional child UID")
+	childGID := flag.Int("child-gid", -1, "optional child GID")
+	flag.Parse()
+	if *child != "" {
+		if err := consume(*child, *expectDeny); err != nil {
+			fail(err, 5)
+		}
+		fmt.Println("CHECKED")
+		return
+	}
+	ep, err := netip.ParseAddrPort(*address)
+	if err != nil || ep.Port() == 0 || ep.Addr().Zone() != "" {
+		fail(fmt.Errorf("invalid endpoint"), 2)
+	}
+	f, err := dial(ep, *fastOpen)
+	if err != nil {
+		if errors.Is(err, unix.EPERM) {
+			fail(err, 3)
+		}
+		fail(err, 4)
+	}
+	defer f.Close()
+	if *handoff != "" {
+		if err := delegate(f, *handoff, *via, *expectDeny, *childUID, *childGID); err != nil {
+			fail(err, 5)
+		}
+		fmt.Println("HANDOFF CHECKED")
+		return
+	}
+	if *checkIO {
+		if err := exerciseIO(int(f.Fd()), false); err != nil {
+			fail(err, 5)
+		}
+	}
+	fmt.Println("CONNECTED")
+}
+
+func fail(err error, code int) {
+	fmt.Fprintln(os.Stderr, err)
+	os.Exit(code)
+}
+
+func dial(ep netip.AddrPort, fastOpen bool) (_ *os.File, retErr error) {
+	family := unix.AF_INET
+	var sa unix.Sockaddr
+	if ep.Addr().Is4() {
+		sa = &unix.SockaddrInet4{Port: int(ep.Port()), Addr: ep.Addr().As4()}
+	} else {
+		family = unix.AF_INET6
+		sa = &unix.SockaddrInet6{Port: int(ep.Port()), Addr: ep.Addr().As16()}
+	}
+	fd, err := unix.Socket(family, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, unix.IPPROTO_TCP)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if retErr != nil {
+			_ = unix.Close(fd)
+		}
+	}()
+	if family == unix.AF_INET6 && ep.Addr().Is4In6() {
+		if err := unix.SetsockoptInt(fd, unix.IPPROTO_IPV6, unix.IPV6_V6ONLY, 0); err != nil {
+			return nil, err
+		}
+	}
+	if fastOpen {
+		err = unix.Sendto(fd, []byte("test"), unix.MSG_FASTOPEN, sa)
+	} else {
+		err = unix.Connect(fd, sa)
+	}
+	if err != nil && !errors.Is(err, unix.EINPROGRESS) {
+		return nil, err
+	}
+	if err != nil {
+		if err := ready(fd, unix.POLLOUT); err != nil {
+			return nil, err
+		}
+		e, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ERROR)
+		if err != nil {
+			return nil, err
+		}
+		if e != 0 {
+			return nil, unix.Errno(e)
+		}
+	}
+	peer, err := unix.Getpeername(fd)
+	if err != nil {
+		return nil, err
+	}
+	var actual netip.AddrPort
+	switch p := peer.(type) {
+	case *unix.SockaddrInet4:
+		actual = netip.AddrPortFrom(netip.AddrFrom4(p.Addr), uint16(p.Port))
+	case *unix.SockaddrInet6:
+		actual = netip.AddrPortFrom(netip.AddrFrom16(p.Addr), uint16(p.Port))
+	}
+	if actual != ep {
+		return nil, fmt.Errorf("peer %s differs from requested %s", actual, ep)
+	}
+	return os.NewFile(uintptr(fd), "protected-tcp"), nil
+}
+
+func ready(fd int, events int16) error {
+	poll := []unix.PollFd{{Fd: int32(fd), Events: events}}
+	n, err := unix.Poll(poll, 3000)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("socket readiness timeout")
+	}
+	return nil
+}
+
+func delegate(f *os.File, path, via string, deny bool, uid, gid int) error {
+	if via != "inherit" && via != "rights" {
+		return fmt.Errorf("unknown handoff mode %q", via)
+	}
+	args := []string{"-child", via}
+	if deny {
+		args = append(args, "-expect-deny")
+	}
+	cmd := exec.Command(path, args...)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if uid != -1 || gid != -1 {
+		if uid < 0 || gid < 0 || uint64(uid) >= 1<<32 || uint64(gid) >= 1<<32 {
+			return fmt.Errorf("both child UID and GID must be supplied")
+		}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}}
+	}
+	if via == "inherit" {
+		cmd.ExtraFiles = []*os.File{f}
+		return cmd.Run()
+	}
+	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	parent := os.NewFile(uintptr(pair[0]), "rights-sender")
+	child := os.NewFile(uintptr(pair[1]), "rights-receiver")
+	defer parent.Close()
+	defer child.Close()
+	cmd.ExtraFiles = []*os.File{child}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	child.Close()
+	n, err := unix.SendmsgN(int(parent.Fd()), []byte("f"), unix.UnixRights(int(f.Fd())), nil, 0)
+	if err != nil || n != 1 {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return fmt.Errorf("send descriptor: n=%d err=%v", n, err)
+	}
+	return cmd.Wait()
+}
+
+func consume(via string, deny bool) error {
+	const fd = 3
+	if via == "inherit" {
+		return exerciseIO(fd, deny)
+	}
+	if via != "rights" {
+		return fmt.Errorf("invalid child mode")
+	}
+	if err := ready(fd, unix.POLLIN); err != nil {
+		return err
+	}
+	data, oob := make([]byte, 1), make([]byte, unix.CmsgSpace(4))
+	n, oobn, flags, _, err := unix.Recvmsg(fd, data, oob, unix.MSG_CMSG_CLOEXEC)
+	if deny && errors.Is(err, unix.EPERM) {
+		return nil
+	}
+	if err != nil || n != 1 || data[0] != 'f' {
+		return fmt.Errorf("receive descriptor message: n=%d err=%v", n, err)
+	}
+	msgs, err := unix.ParseSocketControlMessage(oob[:oobn])
+	if err != nil {
+		return err
+	}
+	var fds []int
+	for _, msg := range msgs {
+		rights, err := unix.ParseUnixRights(&msg)
+		if err != nil {
+			return err
+		}
+		fds = append(fds, rights...)
+	}
+	defer func() {
+		for _, raw := range fds {
+			_ = unix.Close(raw)
+		}
+	}()
+	if deny {
+		// SCM_RIGHTS may deliver the payload but truncate rights on denial.
+		if len(fds) != 0 || flags&unix.MSG_CTRUNC == 0 {
+			return fmt.Errorf("unapproved receiver got %d fds, flags=%d", len(fds), flags)
+		}
+		return nil
+	}
+	if len(fds) != 1 || flags&unix.MSG_CTRUNC != 0 {
+		return fmt.Errorf("approved receiver got %d fds, flags=%d", len(fds), flags)
+	}
+	return exerciseIO(fds[0], false)
+}
+
+func exerciseIO(fd int, deny bool) error {
+	// The echo listener sends a greeting so read and recvmsg are tested even
+	// when unauthorized writes cannot cause a response.
+	if err := ready(fd, unix.POLLIN); err != nil {
+		return err
+	}
+	if err := unix.SetNonblock(fd, false); err != nil {
+		return err
+	}
+	t := unix.Timeval{Sec: 3}
+	for _, opt := range []int{unix.SO_RCVTIMEO, unix.SO_SNDTIMEO} {
+		if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, opt, &t); err != nil {
+			return err
+		}
+	}
+
+	check := func(name string, n int64, err error) error {
+		if deny {
+			if !errors.Is(err, unix.EPERM) {
+				return fmt.Errorf("%s: expected EPERM, got n=%d err=%v", name, n, err)
+			}
+			return nil
+		}
+		if err != nil || n != 1 {
+			return fmt.Errorf("%s: expected one byte, got n=%d err=%v", name, n, err)
+		}
+		return nil
+	}
+	b := make([]byte, 1)
+	n, err := unix.Read(fd, b)
+	if err := check("read", int64(n), err); err != nil {
+		return err
+	}
+	if !deny && b[0] != 'g' {
+		return fmt.Errorf("missing greeting")
+	}
+	n, err = unix.Write(fd, []byte("w"))
+	if err := check("write", int64(n), err); err != nil {
+		return err
+	}
+	n, _, _, _, err = unix.Recvmsg(fd, b, nil, 0)
+	if err := check("recvmsg", int64(n), err); err != nil {
+		return err
+	}
+	if !deny && b[0] != 'w' {
+		return fmt.Errorf("wrong write echo")
+	}
+	n, err = unix.SendmsgN(fd, []byte("m"), nil, nil, 0)
+	if err := check("sendmsg", int64(n), err); err != nil {
+		return err
+	}
+	if !deny {
+		n, err = unix.Read(fd, b)
+		if err := check("sendmsg echo", int64(n), err); err != nil {
+			return err
+		}
+		if b[0] != 'm' {
+			return fmt.Errorf("wrong sendmsg echo")
+		}
+	}
+
+	// Defense-in-depth: exercise VFS file_permission via sendfile and splice.
+	src, err := os.Open("/proc/self/exe")
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	offset := int64(0)
+	n, err = unix.Sendfile(fd, int(src.Fd()), &offset, 1)
+	if err := check("sendfile", int64(n), err); err != nil {
+		return err
+	}
+	if !deny {
+		n, err = unix.Read(fd, b)
+		if err := check("sendfile echo", int64(n), err); err != nil {
+			return err
+		}
+		if b[0] != 0x7f {
+			return fmt.Errorf("wrong sendfile echo")
+		}
+	}
+	pipe := make([]int, 2)
+	if err := unix.Pipe2(pipe, unix.O_CLOEXEC); err != nil {
+		return err
+	}
+	defer unix.Close(pipe[0])
+	defer unix.Close(pipe[1])
+	if _, err := unix.Write(pipe[1], []byte("s")); err != nil {
+		return err
+	}
+	k, err := unix.Splice(pipe[0], nil, fd, nil, 1, 0)
+	if err := check("splice to socket", k, err); err != nil {
+		return err
+	}
+	// The positive case has an echo; denial still has the unread greeting.
+	if err := ready(fd, unix.POLLIN); err != nil {
+		return err
+	}
+	k, err = unix.Splice(fd, nil, pipe[1], nil, 1, unix.SPLICE_F_NONBLOCK)
+	if err := check("splice from socket", k, err); err != nil {
+		return err
+	}
+	if !deny {
+		n, err = unix.Read(pipe[0], b)
+		if err := check("splice echo", int64(n), err); err != nil {
+			return err
+		}
+		if b[0] != 's' {
+			return fmt.Errorf("wrong splice echo")
+		}
+	}
+	fmt.Printf("IO checked: uid=%s denied=%t\n", strconv.Itoa(os.Getuid()), deny)
+	return nil
+}

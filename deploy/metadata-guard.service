@@ -1,0 +1,18 @@
+[Unit]
+Description=Executable- and UID-based metadata direct TCP guard
+After=network.target
+Before=multi-user.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/local/sbin/metadata-guard -config /etc/metadata-guard/config.yaml
+Restart=on-failure
+RestartSec=1s
+# The daemon must run in the initial host user namespace with BPF/LSM privileges.
+LimitMEMLOCK=infinity
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

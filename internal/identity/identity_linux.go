@@ -1,0 +1,147 @@
+//go:build linux
+
+package identity
+
+import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"golang.org/x/sys/unix"
+)
+
+const fsVerityFlag = 0x00100000 // FS_VERITY_FL in linux/fs.h
+
+type FileID struct {
+	Ino uint64
+	Dev uint32 // kernel dev_t: 12-bit major, 20-bit minor
+}
+
+func device(dev uint64) (uint32, error) {
+	major, minor := unix.Major(dev), unix.Minor(dev)
+	if major >= 1<<12 || minor >= 1<<20 {
+		return 0, fmt.Errorf("device cannot be represented as kernel dev_t")
+	}
+	return major<<20 | minor, nil
+}
+
+func ID(f *os.File) (FileID, error) {
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		return FileID{}, err
+	}
+	d, err := device(uint64(st.Dev))
+	return FileID{Ino: st.Ino, Dev: d}, err
+}
+
+// OpenProtected walks a root-owned path without following symlinks.
+// Every directory and the file must be owned by root, not group/world writable.
+// The returned fd refers to the same file that was checked.
+func OpenProtected(path string) (*os.File, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" {
+		return nil, fmt.Errorf("must be a clean absolute file path: %q", path)
+	}
+	dir, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { unix.Close(dir) }()
+	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	check := func(fd int, kind uint32) error {
+		var st unix.Stat_t
+		if err := unix.Fstat(fd, &st); err != nil {
+			return err
+		}
+		if st.Mode&unix.S_IFMT != kind || st.Uid != 0 || st.Mode&022 != 0 {
+			return fmt.Errorf("expected root-owned %s with no group/world write permission", path)
+		}
+		return nil
+	}
+	if err := check(dir, unix.S_IFDIR); err != nil {
+		return nil, err
+	}
+	for i, part := range parts {
+		if i == len(parts)-1 {
+			fd, err := unix.Openat(dir, part, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+			if err != nil {
+				return nil, err
+			}
+			if err := check(fd, unix.S_IFREG); err != nil {
+				unix.Close(fd)
+				return nil, err
+			}
+			return os.NewFile(uintptr(fd), path), nil
+		}
+		next, err := unix.Openat(dir, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return nil, err
+		}
+		if err := check(next, unix.S_IFDIR); err != nil {
+			unix.Close(next)
+			return nil, err
+		}
+		unix.Close(dir)
+		dir = next
+	}
+	return nil, fmt.Errorf("invalid file path")
+}
+
+// Verify requires fs-verity before computing the ordinary SHA-256 of the entire
+// executable. The open fd is kept for the policy lifetime to prevent inode reuse.
+func Verify(path, expected string) (*os.File, FileID, error) {
+	f, err := OpenProtected(path)
+	if err != nil {
+		return nil, FileID{}, err
+	}
+	id, err := verify(f, expected)
+	if err != nil {
+		f.Close()
+		return nil, FileID{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return f, id, nil
+}
+
+func verify(f *os.File, expected string) (FileID, error) {
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		return FileID{}, err
+	}
+	if st.Mode&0111 == 0 || st.Nlink != 1 || st.Mode&(unix.S_ISUID|unix.S_ISGID) != 0 {
+		return FileID{}, fmt.Errorf("must be executable, single-linked and not setuid/setgid")
+	}
+	flags, err := unix.IoctlGetInt(int(f.Fd()), unix.FS_IOC_GETFLAGS)
+	if err != nil {
+		return FileID{}, fmt.Errorf("cannot verify fs-verity status: %w", err)
+	}
+	if flags&fsVerityFlag == 0 {
+		return FileID{}, fmt.Errorf("fs-verity must be enabled before loading policy")
+	}
+	var magic [4]byte
+	if _, err := f.ReadAt(magic[:], 0); err != nil || magic != [4]byte{0x7f, 'E', 'L', 'F'} {
+		return FileID{}, fmt.Errorf("only ELF executables are supported (no scripts)")
+	}
+	if err := checkSHA256(f, expected); err != nil {
+		return FileID{}, err
+	}
+	return ID(f)
+}
+
+func checkSHA256(r io.Reader, expected string) error {
+	want, err := hex.DecodeString(expected)
+	if err != nil || len(want) != sha256.Size {
+		return fmt.Errorf("invalid sha256")
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, r); err != nil {
+		return fmt.Errorf("read executable: %w", err)
+	}
+	if subtle.ConstantTimeCompare(want, h.Sum(nil)) != 1 {
+		return fmt.Errorf("sha256 mismatch (computed %x)", h.Sum(nil))
+	}
+	return nil
+}

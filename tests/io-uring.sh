@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# Only run in a disposable, privileged Linux VM. Uses loopback exclusively.
+# Additional test dependency: liburing-dev + C compiler + pkg-config.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ "$(id -u)" == 0 ]] || { echo "run as root on a disposable VM"; exit 1; }
+for cmd in cc pkg-config fsverity python3 runuser getent timeout; do command -v "$cmd" >/dev/null; done
+pkg-config --exists liburing
+getent passwd nobody >/dev/null
+[[ -x build/metadata-guard && -f build/guard.bpf.o ]] || { echo "run make first"; exit 1; }
+dir="$(mktemp -d "${TEST_PARENT:-/opt}/metadata-guard-uring.XXXXXX")"
+chmod 0755 "$dir"
+guard_pid=""
+mock_pid=""
+cleanup() {
+  [[ -z "$guard_pid" ]] || { kill "$guard_pid" 2>/dev/null || true; wait "$guard_pid" 2>/dev/null || true; }
+  [[ -z "$mock_pid" ]] || { kill "$mock_pid" 2>/dev/null || true; wait "$mock_pid" 2>/dev/null || true; }
+  rm -rf "$dir"
+}
+trap cleanup EXIT
+
+install -m 0755 build/metadata-guard "$dir/guard"
+install -m 0644 build/guard.bpf.o "$dir/guard.bpf.o"
+cc -O2 -Wall -Wextra -Werror tests/uring-client.c $(pkg-config --cflags --libs liburing) -o "$dir/a"
+chmod 0755 "$dir/a"
+for name in b unlisted; do install -m 0755 "$dir/a" "$dir/$name"; done
+for name in a b unlisted; do fsverity enable "$dir/$name"; done
+hash="$(sha256sum "$dir/a" | cut -d' ' -f1)"
+cat > "$dir/base.yaml" <<YAML
+target: {address: 127.0.0.2, port: 18080}
+executables:
+  a: {path: "$dir/a", sha256: "$hash"}
+  b: {path: "$dir/b", sha256: "$hash"}
+users:
+  root: [a, b]
+  nobody: [b]
+YAML
+for mode in audit strict; do
+  { cat "$dir/base.yaml"; echo "io_uring: {mode: $mode}"; } > "$dir/$mode.yaml"
+done
+
+python3 -u - <<'PY' &
+import socketserver, threading
+class Echo(socketserver.BaseRequestHandler):
+    def handle(self):
+        try:
+            self.request.sendall(b'g')
+            while True:
+                data = self.request.recv(4096)
+                if not data:
+                    return
+                self.request.sendall(data)
+        except OSError:
+            pass
+class S(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+for ip in ('127.0.0.1', '127.0.0.2'):
+    srv = S((ip, 18080), Echo)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+threading.Event().wait()
+PY
+mock_pid=$!
+# A baseline failure is not evidence that the guard works.
+timeout 10 "$dir/unlisted" normal
+timeout 10 runuser -u nobody -- "$dir/unlisted" normal
+timeout 10 "$dir/unlisted" personality
+for _ in $(seq 1 50); do
+  kill -0 "$mock_pid"
+  if timeout 10 "$dir/unlisted" network 127.0.0.2 >/dev/null 2>&1; then break; fi
+  sleep .1
+done
+timeout 10 "$dir/unlisted" network 127.0.0.2
+timeout 10 "$dir/unlisted" async-fixed 127.0.0.2
+timeout 10 "$dir/unlisted" handoff 127.0.0.2 "$dir/unlisted"
+have_sqpoll=0
+if timeout 10 "$dir/unlisted" sqpoll; then
+  have_sqpoll=1
+else
+  echo "SKIP SQPOLL behavior tests: pre-guard SQPOLL failed on this host"
+fi
+
+start_guard() {
+  "$dir/guard" -config "$1" -bpf-object "$dir/guard.bpf.o" > "$dir/guard.log" 2>&1 &
+  guard_pid=$!
+  for _ in $(seq 1 100); do
+    if ! kill -0 "$guard_pid" 2>/dev/null; then cat "$dir/guard.log"; exit 1; fi
+    if grep -q 'enforcing ' "$dir/guard.log"; then break; fi
+    sleep .1
+  done
+  grep -q 'enforcing ' "$dir/guard.log" || { cat "$dir/guard.log"; exit 1; }
+}
+stop_guard() {
+  kill "$guard_pid"
+  wait "$guard_pid"
+  guard_pid=""
+}
+allow() { timeout 10 "$@"; }
+deny() {
+  local rc=0
+  timeout 10 "$@" || rc=$?
+  [[ "$rc" == 3 ]] || { echo "Expected EPERM (exit 3), got $rc: $*"; exit 1; }
+  echo "DENY $*"
+}
+network_matrix() {
+  allow "$dir/a" network 127.0.0.2
+  allow "$dir/a" async-fixed 127.0.0.2
+  allow runuser -u nobody -- "$dir/b" async-fixed 127.0.0.2
+  deny runuser -u nobody -- "$dir/a" network 127.0.0.2
+  deny "$dir/unlisted" async-fixed 127.0.0.2
+  allow "$dir/unlisted" async-fixed 127.0.0.1
+  allow "$dir/a" handoff 127.0.0.2 "$dir/b"
+  deny "$dir/a" handoff 127.0.0.2 "$dir/unlisted"
+}
+
+# Omitting io_uring entirely is compatible mode.
+start_guard "$dir/base.yaml"
+grep -q 'io_uring=compatible' "$dir/guard.log"
+allow "$dir/unlisted" normal
+allow "$dir/unlisted" personality
+if [[ "$have_sqpoll" == 1 ]]; then allow "$dir/unlisted" sqpoll; fi
+network_matrix
+stop_guard
+if grep -q 'io_uring event\|io_uring summary' "$dir/guard.log"; then
+  echo "compatible unexpectedly attached optional telemetry"; exit 1
+fi
+
+start_guard "$dir/audit.yaml"
+allow "$dir/unlisted" normal
+allow "$dir/unlisted" personality
+if [[ "$have_sqpoll" == 1 ]]; then allow "$dir/unlisted" sqpoll; fi
+network_matrix
+# Wait for bounded sample logs before stopping.
+for _ in $(seq 1 50); do
+  if grep -q 'kind=override_creds action=observe' "$dir/guard.log"; then break; fi
+  sleep .1
+done
+grep -q 'kind=override_creds action=observe' "$dir/guard.log"
+stop_guard
+grep -q 'io_uring summary mode=audit' "$dir/guard.log"
+
+start_guard "$dir/strict.yaml"
+allow "$dir/unlisted" normal
+deny "$dir/unlisted" personality
+if [[ "$have_sqpoll" == 1 ]]; then deny "$dir/unlisted" sqpoll; fi
+network_matrix
+for _ in $(seq 1 50); do
+  if grep -q 'kind=override_creds action=deny' "$dir/guard.log"; then break; fi
+  sleep .1
+done
+grep -q 'kind=override_creds action=deny' "$dir/guard.log"
+stop_guard
+grep -q 'io_uring summary mode=strict' "$dir/guard.log"
+# Restrictions detach along with the TCP policy.
+allow "$dir/unlisted" personality
+echo "io_uring mode tests passed (SQPOLL tested=$have_sqpoll)"

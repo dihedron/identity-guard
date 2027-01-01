@@ -1,0 +1,43 @@
+# DESIGN EXAMPLE ONLY: not accepted by the current loader.
+# Replace illustrative SHA-256 values with the actual sha256sum of each ELF.
+io_uring:
+  mode: compatible
+
+network:
+  outside: allow  # allow unrelated addresses; deny for default-deny TCP/UDP egress
+
+destinations:
+  metadata:
+    addresses: ["169.254.169.254"]
+    tcp: [80]
+  dns_udp:
+    addresses: ["10.0.0.53", "10.0.0.54"]
+    udp: [53]
+  dns_tcp:
+    addresses: ["10.0.0.53", "10.0.0.54"]
+    tcp: [53]
+  internal_api:
+    addresses: ["10.0.0.20", "10.0.0.21"]
+    tcp: [443, 8443]
+
+executables:
+  a:
+    path: /opt/metadata-clients/a
+    sha256: "<actual 64 hex characters>"
+  b:
+    path: /opt/metadata-clients/b
+    sha256: "<actual 64 hex characters>"
+  c:
+    path: /opt/metadata-clients/c
+    sha256: "<actual 64 hex characters>"
+
+users:
+  root:
+    a: [metadata, dns_udp]
+    b: [dns_tcp, internal_api]
+    c: [metadata, dns_udp, dns_tcp, internal_api]
+  developer:
+    c: [dns_udp]
+  admin:
+    b: [dns_tcp, internal_api]
+    c: [dns_udp, internal_api]

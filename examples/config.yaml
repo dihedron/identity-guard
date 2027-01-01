@@ -1,0 +1,27 @@
+# Use real SHA-256 values from sha256sum on the fs-verity enabled ELF files.
+# These placeholders intentionally fail verification until replaced.
+target:
+  address: "169.254.169.254"
+  port: 80 # set 0 to allow all TCP ports for authorized users/executables
+
+# compatible: unchanged io_uring behavior; no extra hooks attached.
+# audit: observe SQPOLL and explicit credential selections (host-wide).
+# strict: deny both (host-wide); ordinary io_uring remains available.
+io_uring:
+  mode: compatible
+
+executables:
+  a:
+    path: "/opt/metadata-clients/a"
+    sha256: "REPLACE_WITH_64_HEX_CHARACTERS"
+  b:
+    path: "/opt/metadata-clients/b"
+    sha256: "REPLACE_WITH_64_HEX_CHARACTERS"
+  c:
+    path: "/opt/metadata-clients/c"
+    sha256: "REPLACE_WITH_64_HEX_CHARACTERS"
+
+users:
+  root: [a, b, c]
+  developer: [c]
+  admin: [b, c]

@@ -1,0 +1,220 @@
+//go:build linux
+
+package guard
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"strings"
+
+	"example.com/metadata-guard/internal/config"
+	"example.com/metadata-guard/internal/identity"
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/link"
+	"github.com/cilium/ebpf/ringbuf"
+	"github.com/cilium/ebpf/rlimit"
+)
+
+// These types mirror the exact C map layouts.
+type Key struct {
+	Ino uint64
+	Dev uint32
+	UID uint32
+}
+
+type policy struct {
+	TargetIP   uint32
+	TargetPort uint32 // zero permits any TCP port
+}
+
+type Verified struct {
+	Files []*os.File
+	Keys  []Key
+}
+
+func (v *Verified) Close() {
+	for _, f := range v.Files {
+		_ = f.Close()
+	}
+}
+
+// Verify resolves account names and validates every allowlisted executable.
+// No eBPF program is attached until every entry has passed.
+func Verify(c config.Config) (*Verified, error) {
+	rules, err := c.Resolve()
+	if err != nil {
+		return nil, err
+	}
+	v := &Verified{}
+	ids := map[string]identity.FileID{}
+	seen := map[identity.FileID]string{}
+	for id, spec := range c.Executables {
+		f, fid, err := identity.Verify(spec.Path, spec.SHA256)
+		if err != nil {
+			v.Close()
+			return nil, fmt.Errorf("verify executable %q: %w", id, err)
+		}
+		v.Files = append(v.Files, f)
+		if previous, ok := seen[fid]; ok {
+			v.Close()
+			return nil, fmt.Errorf("executables %q and %q are the same inode", previous, id)
+		}
+		seen[fid] = id
+		ids[id] = fid
+	}
+	for _, r := range rules {
+		fid := ids[r.ID]
+		v.Keys = append(v.Keys, Key{Ino: fid.Ino, Dev: fid.Dev, UID: r.UID})
+	}
+	return v, nil
+}
+
+func networkWord(ip netip.Addr) uint32 {
+	a := ip.As4()
+	return binary.NativeEndian.Uint32(a[:])
+}
+
+func Preflight() error {
+	if os.Getuid() != 0 || os.Geteuid() != 0 {
+		return fmt.Errorf("run as root in the initial host user namespace")
+	}
+	if _, err := os.Stat("/sys/kernel/btf/vmlinux"); err != nil {
+		return fmt.Errorf("kernel BTF unavailable: %w", err)
+	}
+	lsms, err := os.ReadFile("/sys/kernel/security/lsm")
+	if err != nil {
+		return fmt.Errorf("cannot read active LSMs (mount securityfs): %w", err)
+	}
+	found := false
+	for _, name := range strings.Split(strings.TrimSpace(string(lsms)), ",") {
+		if name == "bpf" {
+			found = true
+		}
+	}
+	if !found {
+		return fmt.Errorf("BPF LSM is not enabled; check CONFIG_BPF_LSM and boot lsm= list")
+	}
+
+	return nil
+}
+
+type Guard struct {
+	collection  *ebpf.Collection
+	links       []link.Link
+	mode        config.UringMode
+	uringReader *ringbuf.Reader
+}
+
+func (g *Guard) Close() error {
+	var errs []error
+	for i := len(g.links) - 1; i >= 0; i-- {
+		if err := g.links[i].Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if g.uringReader != nil {
+		if err := g.uringReader.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if g.collection != nil {
+		g.collection.Close()
+	}
+	return errors.Join(errs...)
+}
+
+// Attach loads the object and installs all hooks. The caller must keep both
+// the returned Guard and Verified alive and close Guard before Verified.
+func Attach(c config.Config, v *Verified, objectPath string) (_ *Guard, err error) {
+	if err := Preflight(); err != nil {
+		return nil, err
+	}
+	if err := rlimit.RemoveMemlock(); err != nil {
+		return nil, fmt.Errorf("raise BPF memlock: %w", err)
+	}
+	g := &Guard{mode: c.IOUring.Mode}
+	defer func() {
+		if err != nil {
+			_ = g.Close()
+		}
+	}()
+	object, err := identity.OpenProtected(objectPath)
+	if err != nil {
+		return nil, fmt.Errorf("open trusted BPF object: %w", err)
+	}
+	defer object.Close()
+	spec, err := ebpf.LoadCollectionSpecFromReader(object)
+	if err != nil {
+		return nil, fmt.Errorf("parse BPF object: %w", err)
+	}
+	names, err := selectPrograms(spec, c.IOUring.Mode)
+	if err != nil {
+		return nil, err
+	}
+	g.collection, err = ebpf.NewCollection(spec)
+	if err != nil {
+		return nil, fmt.Errorf("load BPF programs for io_uring mode %s (verifier; audit/strict require io_uring LSM hooks): %+v", c.IOUring.Mode, err)
+	}
+
+	settings, allowed := g.collection.Maps["settings"], g.collection.Maps["allowed"]
+	if settings == nil || allowed == nil {
+		return nil, fmt.Errorf("BPF object missing required maps")
+	}
+	p := policy{
+		TargetIP:   networkWord(c.TargetAddr().Addr()),
+		TargetPort: uint32(c.Target.Port),
+	}
+	if err := settings.Put(uint32(0), p); err != nil {
+		return nil, fmt.Errorf("populate settings: %w", err)
+	}
+	for _, key := range v.Keys {
+		if err := allowed.Put(key, uint8(1)); err != nil {
+			return nil, fmt.Errorf("populate allowed map: %w", err)
+		}
+	}
+	for _, m := range []*ebpf.Map{settings, allowed} {
+		if err := m.Freeze(); err != nil {
+			return nil, fmt.Errorf("freeze policy map: %w", err)
+		}
+	}
+
+	if c.IOUring.Mode != config.UringCompatible {
+		modeMap := g.collection.Maps["uring_mode"]
+		if modeMap == nil || g.collection.Maps["uring_stats"] == nil || g.collection.Maps["uring_events"] == nil {
+			return nil, fmt.Errorf("BPF object missing optional io_uring maps")
+		}
+		// Configure before any optional hook can run. Audit/strict cannot
+		// be silently downgraded and maps are immutable from userspace.
+		mode := uint32(uringAuditValue)
+		if c.IOUring.Mode == config.UringStrict {
+			mode = uringStrictValue
+		}
+		if err := modeMap.Put(uint32(0), mode); err != nil {
+			return nil, fmt.Errorf("configure io_uring mode: %w", err)
+		}
+		if err := modeMap.Freeze(); err != nil {
+			return nil, fmt.Errorf("freeze io_uring mode: %w", err)
+		}
+		g.uringReader, err = ringbuf.NewReader(g.collection.Maps["uring_events"])
+		if err != nil {
+			return nil, fmt.Errorf("open io_uring audit reader: %w", err)
+		}
+	}
+
+	// All selected links must be attached before reporting readiness.
+	for _, name := range names {
+		prog := g.collection.Programs[name]
+		if prog == nil {
+			return nil, fmt.Errorf("BPF program %s missing", name)
+		}
+		l, err := link.AttachLSM(link.LSMOptions{Program: prog})
+		if err != nil {
+			return nil, fmt.Errorf("attach %s: %w", name, err)
+		}
+		g.links = append(g.links, l)
+	}
+	return g, nil
+}

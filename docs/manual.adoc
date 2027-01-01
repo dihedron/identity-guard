@@ -27,7 +27,7 @@ Copyright © 2027 Andrea Funtò. identity-guard is under the AGPL-3.0. Its part 
 
 * Linux 6.1 or later, or Enterprise Linux 9, on x86-64 or arm64, with the types of the kernel in `/sys/kernel/btf/vmlinux`.
 * `bpf` among the active security modules.
-* A file system with fs-verity for the programs that get access, such as ext4 or f2fs. btrfs does not do: it has more than one device number, and the program says so at the start.
+* A file system with fs-verity for the programs that get access, such as ext4 or f2fs. It also has to number the generations of its inodes, as these two do. btrfs does not do: it has more than one device number, and the program says so at the start.
 * Users in `/etc/passwd`. Those of a directory service are not found.
 
 [source,bash]
@@ -184,6 +184,10 @@ metadata     spire    /opt/spire/plugins/agent  allow   tcp    fe80::a9fe:a9fe  
 |
 | A list of ports that policies can open, or the word `any`. The other ports at this address are closed to everyone
 
+| `local`
+| `false`
+| `true` says that it is meant to be an address of this machine. Without it such an address is refused, as it is the mistake that could lock you out
+
 | `users.NAME`
 |
 | An account: its `name` in `/etc/passwd`, or its `uid`. Use the number for the users of a directory service
@@ -247,18 +251,69 @@ sudo -u nobody curl http://169.254.169.254/
 
 === Changing a policy or a program
 
-The configuration and the programs are read at the start, so every change needs a restart. A new version of a program is a new file, with its own seal and its own sum:
+The configuration and the programs are read at the start, so every change needs a restart of the service. A new version of a program is a new file, with its own seal and its own sum:
 
 . Install the new file beside the old one, and seal it.
 . Put its path and its sum into the configuration.
 . Run `identity-guard config check`.
 . Run `systemctl restart identity-guard`.
 
-During the restart the addresses are open to everybody, for a moment.
+The addresses stay closed meanwhile: the new policies come into force beside the old ones, which then go. For an instant both are asked, and a program needs to be allowed by both. An upgrade of the package works the same way.
+
+If anything is wrong with the configuration, the service does not start, and the policies of before stay in force as they were.
+
+=== What is in force
+
+[source,bash]
+----
+sudo identity-guard policy show
+----
+
+----
+In force since 2027-01-01T15:04:05+01:00. Mode: enforce, io_uring: compatible, refusals: 42.
+
+ADDRESS          PORT  USER   PROCESS                   ACTION
+169.254.169.254  80    spire  /opt/spire/plugins/agent  allow
+fe80::a9fe:a9fe  80    spire  /opt/spire/plugins/agent  allow
+----
+
+This comes from the kernel, and not from the file. It says so if the file has changed since.
 
 === When the service does not run
 
-The policies end with the service. systemd starts the service again after a failure, and gives up after a few failures in a row, as when the configuration or a program is wrong: `config check` says why. If the addresses must stay closed at such times too, close them with a firewall rule as well.
+The policies are in the kernel, and do not need the service. They stay in force when it stops or fails. Only the log then lacks the refusals; the next start says how many there were.
+
+The machine forgets them when it restarts, and the service puts them into force again, before there is a network. At that moment nothing protects the addresses yet, so a mistake must not stop it:
+
+* If the sum of a program is wrong, or a user is not known, their policies are left out, and the log has an error. All the addresses are closed, and the other programs work. If one of the policies left out was a `deny`, nobody may reach its destination.
+* If the file cannot be read, the last good configuration is used, from `/var/lib/identity-guard`. The log has an error.
+
+IMPORTANT: After an update of an allowed program its sum is another one, and the program is refused until you correct it. Plan for both at once.
+
+=== At the first start of a machine
+
+`cloud-init` asks the metadata service at the first start of a machine. It is a script in Python, and to allow its interpreter would be to allow every script of root. So do not. At later starts it uses what it kept, and asks nothing: this was tried on OpenStack with Ubuntu 24.04.
+
+If you install identity-guard on a machine that runs already, also by `cloud-init` itself, there is nothing to do. If it is in the image, choose one of these:
+
+* *A configuration drive.* `openstack server create --config-drive true` gives the machine its data on a disk, and `cloud-init` reads it there. The addresses are closed from the beginning.
+* *Wait for `cloud-init`.* Until it has its data, and only at the first start, the addresses are open:
++
+[source,bash]
+----
+sudo systemctl enable identity-guard identity-guard-first-boot
+----
+
+Run `cloud-init clean` before you make an image of a machine, as for any image. Otherwise a new machine takes itself for the old one.
+
+=== The ways out
+
+Policies only concern the addresses in the configuration. A mistake there can still hurt, for example with the address of your DNS server.
+
+. Begin with `mode: observe`.
+. `systemctl stop identity-guard`, and then `identity-guard policy remove`: the addresses are open.
+. If you cannot log in, add `identity_guard=off` to the parameters of the kernel, in the menu at boot. The service does not start then.
+. Removing the package takes the policies out of the kernel, too.
 
 === When a program is refused
 
@@ -298,7 +353,9 @@ Programs can hand their input and output to the kernel with io_uring. The checks
 === The command line
 
 `identity-guard config check [-c FILE]`:: Checks the configuration, the users and the programs, prints who may reach what, and loads nothing. Needs root.
-`identity-guard service start [-c FILE]`:: Puts the policies in force until `SIGINT` or `SIGTERM`. This is what the unit of systemd runs.
+`identity-guard policy show [-c FILE]`:: Shows what is in force. Needs root.
+`identity-guard policy remove`:: Takes the policies out of the kernel. What they protect is open to everyone then. The service has to be stopped first.
+`identity-guard service start [-c FILE]`:: Puts the policies into force and reports refusals until `SIGINT` or `SIGTERM`. The policies stay. This is what the unit of systemd runs.
 `identity-guard version [-v] [-u]`:: Prints the version. `-v` adds the build, and `-u` asks GitHub for a newer release.
 
 The exit status is 0 for success, 1 for a failure and 3 for a wrong command line.
@@ -309,13 +366,13 @@ The exit status is 0 for success, 1 for a failure and 3 for a wrong command line
 
 The *loader* is a program in Go. It reads the configuration, verifies the programs, loads the policies into the kernel and then waits. It never sees a connection.
 
-The *other half* is a set of small eBPF programs in C, attached to the security hooks of the kernel, where SELinux and AppArmor have theirs. It makes each decision, and it has two tables to do so: the protected addresses, and the policies. Both are frozen before the hooks are attached. It is compiled into the program, so that the two always fit together. Two more tables hold what was refused, for the log; the decision does not depend on them.
+The *other half* is a set of small eBPF programs in C, attached to the security hooks of the kernel, where SELinux and AppArmor have theirs. It makes each decision, and it has two tables to do so: the protected addresses, and the policies. Both are frozen before the hooks are attached: nothing changes them any more, and a change of the configuration makes new ones. They and the hooks have names in `/sys/fs/bpf/identity-guard`, and this keeps them in the kernel without the loader. It is compiled into the program, so that the two always fit together. Two more tables hold what was refused, for the log; the decision does not depend on them.
 
 === A decision
 
 . Is this a socket, and is its peer, or the address that is asked for, a protected one? If not, identity-guard has nothing to say. Nearly all traffic ends here, before anybody asks who acts.
 . Is it TCP? If not, refused.
-. Who acts? That is the user, and the file that this process runs, which is known by its device and its inode.
+. Who acts? That is the user, and the file that this process runs, which is known by its device, its inode and the generation of it.
 . Does a policy for this address and port deny it, for this or any user and this or any process? Then refused.
 . Does one allow it? If not, refused. If the real and the effective user are not the same, only policies for any user count here.
 
@@ -337,7 +394,7 @@ The process that acts is the one that is checked, and not the one that opened th
 
 === Why a file can be trusted
 
-The sum in the configuration is compared once, at the start. fs-verity then guarantees that the content stays the same, and the loader keeps the file open so that its inode cannot go to another file. The configuration and the programs have to be in directories that only root can write.
+The sum in the configuration is compared once, at the start. fs-verity then guarantees that the content stays the same. If the file is deleted, its inode can go to another one, but then with another generation, which is a part of each policy. The configuration and the programs have to be in directories that only root can write.
 
 === What it does not cover
 

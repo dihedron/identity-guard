@@ -1,16 +1,30 @@
 [Unit]
 Description=Decides which users and programs reach the metadata service
 Documentation=https://github.com/dihedron/identity-guard
-After=network.target
+# before anybody can ask: cloud-init has a network of its own before the others
+DefaultDependencies=no
+RequiresMountsFor=/etc/identity-guard /usr/bin
+After=local-fs.target
+Wants=network-pre.target
+Before=network-pre.target cloud-init-local.service shutdown.target
+Conflicts=shutdown.target
+# the way out, for who cannot log in: a parameter of the kernel
+ConditionKernelCommandLine=!identity_guard=off
+# if identity-guard-first-boot is enabled, a machine that is new waits for cloud-init
+ConditionPathExists=|/var/lib/cloud/data/instance-id
+ConditionPathExists=|!/etc/systemd/system/multi-user.target.wants/identity-guard-first-boot.service
 
 [Service]
 # ready means that the policies are in force: what starts after this unit finds it so
 Type=notify
 ExecStart=/usr/bin/identity-guard service start
+# the policies stay in force when it ends
 Restart=on-failure
 RestartSec=1s
 LimitMEMLOCK=infinity
 UMask=0077
+StateDirectory=identity-guard
+StateDirectoryMode=0700
 
 # what it needs of root: to load the policies, and to ask which program a process runs
 CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_SYS_PTRACE
@@ -24,7 +38,8 @@ ProtectHostname=yes
 ProtectKernelLogs=yes
 ProtectKernelModules=yes
 ProtectSystem=strict
-RestrictAddressFamilies=AF_UNIX
+# to ask for the addresses of the machine
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
 RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes

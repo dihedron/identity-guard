@@ -55,7 +55,7 @@ Everything is verified before anything is loaded; one failure stops the start.
 4. Its SHA-256 is that of the configuration.
 5. `stat` gives the device number that the kernel has for its mount. btrfs does not, and is refused.
 
-The files stay open while the policies are in force, so that no other file can get their inodes.
+A policy also has the generation of the inode, so that no other file gets it ([persistence.md](persistence.md)). At boot, a program or user that fails only loses its policies.
 
 ## 5. In the kernel
 
@@ -70,7 +70,7 @@ The files stay open while the policies are in force, so that no other file can g
 - A refusal of another LSM before this one stands.
 - If the kernel cannot read what the decision needs, the operation is refused.
 - The maps with the policies are frozen before the programs are attached.
-- The programs are not pinned: the policies end with the process.
+- All is pinned: the policies stay when the process ends ([persistence.md](persistence.md)).
 
 | Map | Key | Value |
 | --- | --- | --- |
@@ -97,7 +97,8 @@ Of the reports at most ten in five seconds are in the log, and the counters are 
 | Command | |
 | --- | --- |
 | `identity-guard config check [--config FILE]` | Sections 3 and 4, and nothing is loaded. As root |
-| `identity-guard service start [--config FILE]` | The same, then the policies are in force until `SIGINT` or `SIGTERM` |
+| `identity-guard service start [--config FILE]` | The same, then the policies are in force, and refusals are reported until `SIGINT` or `SIGTERM` |
+| `identity-guard policy show`, `policy remove` | [persistence.md](persistence.md) |
 | `identity-guard version [-v] [-u]` | As in the other programs of this family |
 
 The status is 0 for success, 1 for a failure and 3 for a wrong command line.
@@ -110,7 +111,7 @@ The status is 0 for success, 1 for a failure and 3 for a wrong command line.
 | An allowed program is replaced or changed | Inode, fs-verity, SHA-256, and directories of root | What the program loads at run time: use static programs |
 | A connection is passed on to another process | The process that uses it is checked | Data that an allowed program passes on |
 | An allowed program is made to do somebody else's work | Nothing | Policies only for small programs made for the purpose, never for a shell or an interpreter |
-| The service is stopped or fails | systemd starts it again | No protection meanwhile, nor before it starts |
+| The service is stopped or fails | The policies stay in force; at boot they are there before the network | |
 | The machine has the service at another address too | The manual lists those of the large clouds | An address that is not in the configuration |
 | An administrator of the machine | Nothing | Root can take the policies away |
 | Ways in the kernel that pass by these hooks | The lab tries those of sections 5 and 6 | Others; a firewall beside it is no luxury |

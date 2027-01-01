@@ -63,6 +63,7 @@ struct inode {
     __u16 i_mode;
     struct super_block *i_sb;
     unsigned long i_ino;
+    __u32 i_generation;
 };
 
 struct file {

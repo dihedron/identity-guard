@@ -20,7 +20,7 @@ policies:
 
 Here only the agent plugin of SPIRE reaches the service, and only when the user `spire` runs it. Nobody else does: not `root`, and not `spire` with `curl`. All addresses that are not in `destinations` stay as they are: it is not a firewall that closes everything by default.
 
-There is no proxy: an allowed program talks to the real service. The decision is made in the kernel (eBPF programs at its security hooks) at each connection, and again at each read and write, so a connection that is passed on to another process is of no use to it.
+There is no proxy: an allowed program talks to the real service. The decision is made in the kernel (eBPF programs at its security hooks) at each connection, and again at each read and write, so a connection that is passed on to another process is of no use to it. The policies stay in force when the service stops, fails or is upgraded, and at boot they are there before the network is.
 
 ## Status
 
@@ -29,7 +29,6 @@ Not released yet: 0.1.0 comes when everything in the [roadmap](.specs/roadmap.md
 Known limits:
 
 - Policies are for TCP only. Everything else to a protected address is refused, and that includes DNS and time (NTP): Google Cloud and Oracle Cloud have them at the address of the metadata service, so enforcing them there cuts them off. UDP is on the [roadmap](.specs/roadmap.md).
-- The policies are in force while the service runs: not before it starts, and not after it stops or fails.
 - It does not hold back an administrator of the machine, and it is not a firewall. The manual says what it does not cover.
 
 ## Install
@@ -69,7 +68,9 @@ level=WARN msg="would be refused" user=root uid=0 program=/usr/bin/curl pid=4211
 | Command | What it does |
 | --- | --- |
 | `identity-guard config check [-c FILE]` | Checks the configuration, the users and the programs, and loads nothing |
-| `identity-guard service start [-c FILE]` | Puts the policies in force until it is stopped |
+| `identity-guard service start [-c FILE]` | Puts the policies into force, and reports refusals. They stay when it stops |
+| `identity-guard policy show` | What is in force now, as the kernel has it |
+| `identity-guard policy remove` | Takes the policies out of the kernel: what they protect is open then |
 | `identity-guard version [-v] [-u]` | The version; `-v` shows the build, `-u` asks GitHub for a newer release |
 
 The [manual](docs/manual.adoc) has the configuration in full, the modes for io_uring, and how it works.

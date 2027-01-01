@@ -29,7 +29,7 @@ hash="$(sha256sum "$dir/a" | cut -d' ' -f1)"
 cat > "$dir/base.yaml" <<YAML
 destinations:
   echo:
-    - {proto: tcp, address: 127.0.0.2, ports: [18080]}
+    - {proto: tcp, address: 127.0.0.2, ports: [18080], local: true}
     - {proto: tcp, address: "fd00:6967::2", ports: [18080]}
 users: {root: {name: root}, nobody: {name: nobody}}
 processes:
@@ -142,6 +142,8 @@ done
 grep -q 'kind=override_creds action=deny' "$dir/guard.log"
 stop_guard
 grep -q 'msg="io_uring summary" mode=strict' "$dir/guard.log"
-# Restrictions detach along with the TCP policy.
+# Restrictions go along with the policies, and not with the process.
+deny "$dir/unlisted" personality
+"$dir/guard" policy remove
 allow "$dir/unlisted" personality
 echo "io_uring mode tests passed (SQPOLL tested=$have_sqpoll)"

@@ -5,6 +5,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"flag"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"os/signal"
 	"slices"
 	"strconv"
 	"syscall"
@@ -31,6 +33,7 @@ func main() {
 	childUID := flag.Int("child-uid", -1, "optional child UID")
 	childGID := flag.Int("child-gid", -1, "optional child GID")
 	measure := flag.Bool("measure", false, "print the nanoseconds that a connection takes, to a listener of its own")
+	hammer := flag.String("hammer", "", "ask without a pause until SIGTERM, and fail unless each answer is this: allowed or denied")
 	flag.Parse()
 	if *measure {
 		if err := measureConnections(); err != nil {
@@ -48,6 +51,12 @@ func main() {
 	ep, err := netip.ParseAddrPort(*address)
 	if err != nil || ep.Port() == 0 {
 		fail(fmt.Errorf("invalid endpoint"), 2)
+	}
+	if *hammer != "" {
+		if err := askOn(ep, *hammer == "denied"); err != nil {
+			fail(err, 5)
+		}
+		return
 	}
 	f, err := dial(ep, *fastOpen)
 	if err != nil {
@@ -143,6 +152,31 @@ func dial(ep netip.AddrPort, fastOpen bool) (_ *os.File, retErr error) {
 		return nil, fmt.Errorf("peer %s differs from requested %s", actual, ep)
 	}
 	return os.NewFile(uintptr(fd), "protected-tcp"), nil
+}
+
+// askOn connects again and again. It prints how often when it is told to stop, and
+// fails at the first answer that is another one.
+func askOn(ep netip.AddrPort, denied bool) error {
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, unix.SIGTERM)
+	for n := 1; ; n++ {
+		f, err := dial(ep, false)
+		if err == nil {
+			_ = f.Close()
+		}
+		if denied != errors.Is(err, unix.EPERM) || !denied && err != nil {
+			return fmt.Errorf("%s: answer %d was another one: %w", time.Now().Format(time.StampMicro), n, cmp.Or(err, errors.New("connected")))
+		}
+		select {
+		case <-stop:
+			fmt.Println(n)
+			return nil
+		default:
+		}
+		if !denied {
+			time.Sleep(200 * time.Microsecond) // or it runs out of ports
+		}
+	}
 }
 
 // measureConnections prints the median of many rounds, each of which connects,

@@ -41,6 +41,11 @@ try() {
 		return "$status"
 	fi
 	lxc exec "$2" -- bash /root/inside.sh
+	# each step looks at what the restart brought, and prepares the next one
+	for step in 0 1 2 3 4 5 6; do
+		lxc exec "$2" -- bash /root/source/test/lab/boot.sh "$step"
+		[[ "$step" -eq 6 ]] || { lxc restart "$2"; up "$2"; }
+	done
 	lxc file pull -q "$2/root/coverage.txt" "$work/$2.coverage"
 }
 

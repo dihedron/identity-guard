@@ -14,7 +14,7 @@ sum="$(sha256sum /opt/metadata-clients/agent | cut -d' ' -f1)"
 # config PATH: the configuration with this path for the agent
 config() {
 	install -m 0600 /dev/stdin /etc/identity-guard/config.yaml <<-YAML
-		destinations: {echo: [{proto: tcp, address: 127.0.0.2, ports: [18080]}]}
+		destinations: {echo: [{proto: tcp, address: 127.0.0.2, ports: [18080], local: true}]}
 		users: {root: {name: root}}
 		processes: {agent: {path: $1, sha256: $sum}}
 		policies: [{process: agent, user: root, destination: echo, action: allow}]
@@ -60,5 +60,16 @@ socket.socket().connect_ex(("127.0.0.2", 18080)); time.sleep(2)'
 journalctl -u identity-guard --no-pager -o cat | grep "msg=refused user=root uid=0 program=$(readlink -f "$(command -v python3)")"
 systemctl show identity-guard -p NRestarts | grep -x NRestarts=0
 systemd-analyze security identity-guard --no-pager | tail -n 1
+
+# an upgrade leaves no gap, and a removal leaves nothing
+/root/agent -hammer denied >/root/hammer.log 2>&1 &
+hammer=$!
+for _ in 1 2 3; do dpkg -i /root/identity-guard.deb >/dev/null; systemctl is-active identity-guard; done
+kill "$hammer"
+wait "$hammer" || { cat /root/hammer.log; exit 1; }
+echo "UPGRADES $(cat /root/hammer.log) refusals, and nothing else"
+[[ "$(journalctl -u identity-guard --no-pager -o cat | grep -c 'msg=enforcing')" -ge 7 ]]
 apt-get remove -y -qq identity-guard >/dev/null
+/root/agent
+[[ -z "$(ls /sys/fs/bpf/identity-guard)" ]]
 echo "Package test passed"

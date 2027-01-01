@@ -53,7 +53,7 @@ type refusalKey struct {
 	IP     [16]byte // IPv4 as ::ffff:a.b.c.d, zero if not known
 	Port   uint32
 	Reason uint32
-	_      uint32
+	Gen    uint32
 }
 
 // refusal is what the kernel keeps of refusals with the same key.

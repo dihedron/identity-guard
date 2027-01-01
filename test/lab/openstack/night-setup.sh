@@ -38,6 +38,9 @@ run /usr/local/bin/night-cost with-before
 # answer over UDP would be refused if it went to a protected address.
 on "$guest" sh -c 'cat >/usr/local/bin/night-address; chmod 755 /usr/local/bin/night-address' <<'SH'
 #!/bin/sh
+# without what an earlier run left: the last line would delete its route
+ip -6 address del fd00:6967:79::2/128 dev lo 2>/dev/null
+ip -6 route del local fd00:6967:79::2 dev lo table local 2>/dev/null
 set -e
 for n in 1 2; do ip -6 address replace fd00:6967:79::$n/128 dev lo nodad; done
 ip -6 route replace local fd00:6967:79::2 dev lo table local src fd00:6967:79::1

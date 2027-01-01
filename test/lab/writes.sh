@@ -74,7 +74,7 @@ start good
 writes "$dir/a" EPERM
 writes "$dir/b" EPERM
 logged "msg=refused user=root uid=0 program=[^ ]*python3?[^ ]* .*target=$dir/a reason=write count="
-runuser -u nobody -- python3 - "$dir/a" <test/lab/write.py | grep -v 'EACCES$' && { echo "nobody has another error"; exit 1; }
+runuser -u nobody -- python3 - "$dir/a" <test/lab/write.py | grep -v 'EACCES$' && { echo "nobody has another error" >&2; exit 1; }
 "$dir/a" >/dev/null
 # another path to the same file
 mkdir "$dir/other"

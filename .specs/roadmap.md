@@ -1,12 +1,12 @@
 # Roadmap
 
 - **Status:** Approved, 2027-01-01. Everything in the four stages goes into one release, 0.1.0. Each stage gets a specification of its own, which is approved before it is built
-- **Related specs:** [identity-guard.md](identity-guard.md), [visibility.md](visibility.md), [multi-destination.md](multi-destination.md)
+- **Related specs:** [identity-guard.md](identity-guard.md), [visibility.md](visibility.md), [destinations.md](destinations.md)
 
 | Stage | Goal | What is in it |
 | --- | --- | --- |
 | 1 | See what it does | [visibility.md](visibility.md): refusals in the log, a mode that only observes, the compiled policy inside the program, systemd knows when the policy is in force, and an error on file systems where a grant would never match |
-| 2 | Cover every address | IPv6, and grants for a user, a program, a destination and a port. TCP only. The configuration changes, and the old one is not read any more ([multi-destination.md](multi-destination.md), without UDP) |
+| 2 | Cover every address | IPv6, and grants for a user, a program, a destination and a port. TCP only. The configuration changes, and the old one is not read any more ([destinations.md](destinations.md)) |
 | 3 | No gaps | The policy stays in the kernel when the service stops, fails or starts again. A change goes into force without a gap. It is there before the network is, at boot. `policy show` and `policy remove` |
 | 4 | More systems, and an easier setup | Ubuntu 26.04, Enterprise Linux 9 and 10 and arm64 in the lab. Programs that load shared libraries are refused, unless the configuration allows it. A module of sidera's library that installs it, seals the programs and writes the configuration |
 | 5 | Release 0.1.0 | The whole in a real lab, as below, and then the release |
@@ -16,7 +16,7 @@
 
 - Stage 1 comes first because nobody can tell today which programs need a grant, until they stop working.
 - Stage 2 comes before stage 3 because every change to the tables needs a way to upgrade them once the policy outlives the service.
-- Enterprise Linux 9 has the kernel 5.14, which is older than the 6.1 that we ask for. It is tried in the lab during stage 1, as the result may change the design.
+- Enterprise Linux 9 was tried during stage 1, as its kernel 5.14 is older than the 6.1 that we ask for. Its kernel has all the hooks, `bpf` is active without a boot parameter, and the rpm works on Rocky Linux 9. The design need not change. Still to try in stage 4: SELinux, which was off on that machine, and io_uring, which the distribution has switched off.
 
 ## Before 0.1.0 is released
 

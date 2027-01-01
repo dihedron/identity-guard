@@ -25,7 +25,7 @@ Copyright © 2027 Andrea Funtò. identity-guard is under the AGPL-3.0. Its part 
 
 === What the machine needs
 
-* Linux 6.1 or later, on x86-64 or arm64, with the types of the kernel in `/sys/kernel/btf/vmlinux`.
+* Linux 6.1 or later, or Enterprise Linux 9, on x86-64 or arm64, with the types of the kernel in `/sys/kernel/btf/vmlinux`.
 * `bpf` among the active security modules.
 * A file system with fs-verity for the programs that get access, such as ext4 or f2fs. btrfs does not do: it has more than one device number, and the program says so at the start.
 * Users in `/etc/passwd`. Those of a directory service are not found.

@@ -29,7 +29,7 @@ Known limits:
 
 ## Install
 
-It needs Linux 6.1 or later with `bpf` among the active security modules (`cat /sys/kernel/security/lsm`; Ubuntu 24.04 needs a boot parameter for it, which the manual has), and a file system with fs-verity for the programs, such as ext4.
+It needs Linux 6.1 or later, or Enterprise Linux 9, with `bpf` among the active security modules (`cat /sys/kernel/security/lsm`; Ubuntu 24.04 needs a boot parameter for it, which the manual has), and a file system with fs-verity for the programs, such as ext4.
 
 Until the first release, build the packages from the source. You need Go, goreleaser and golangci-lint:
 

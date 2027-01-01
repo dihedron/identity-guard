@@ -1,7 +1,7 @@
 # identity-guard: who may reach the metadata service
 
 - **Status:** Written on 2027-01-01 from the imported code, which had no specification. It says what the program does, not what it should do. Wishes are in [roadmap.md](roadmap.md)
-- **Related specs:** [multi-destination.md](multi-destination.md)
+- **Related specs:** [destinations.md](destinations.md)
 
 ## 1. Goal
 

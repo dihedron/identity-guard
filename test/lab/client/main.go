@@ -1,7 +1,7 @@
 //go:build linux
 
-// Test helper for a disposable VM. Only uses the supplied literal TCP address.
-// Exit 3 specifically means a new connection was denied with EPERM.
+// Test helper for a disposable VM. Only uses the supplied literal address.
+// Exit 3 specifically means that a new connection or a datagram was denied with EPERM.
 package main
 
 import (
@@ -23,7 +23,8 @@ import (
 )
 
 func main() {
-	address := flag.String("address", "127.0.0.2:18080", "literal TCP address:port")
+	address := flag.String("address", "127.0.0.2:18080", "literal address:port")
+	proto := flag.String("proto", "tcp", "tcp, udp (a connected socket) or datagram (UDP without one)")
 	fastOpen := flag.Bool("fast-open", false, "attempt TCP Fast Open using sendto")
 	checkIO := flag.Bool("io", false, "test socket I/O against the echo listener")
 	handoff := flag.String("handoff", "", "exec this test client with a connected socket")
@@ -32,11 +33,11 @@ func main() {
 	expectDeny := flag.Bool("expect-deny", false, "require the child to be denied")
 	childUID := flag.Int("child-uid", -1, "optional child UID")
 	childGID := flag.Int("child-gid", -1, "optional child GID")
-	measure := flag.Bool("measure", false, "print the nanoseconds that a connection takes, to a listener of its own")
+	measure := flag.Bool("measure", false, "print the nanoseconds that a connection, or a question over UDP, takes to a listener of its own")
 	hammer := flag.String("hammer", "", "ask without a pause until SIGTERM, and fail unless each answer is this: allowed or denied")
 	flag.Parse()
 	if *measure {
-		if err := measureConnections(); err != nil {
+		if err := measureConnections(*proto + "4"); err != nil {
 			fail(err, 5)
 		}
 		return
@@ -53,12 +54,15 @@ func main() {
 		fail(fmt.Errorf("invalid endpoint"), 2)
 	}
 	if *hammer != "" {
-		if err := askOn(ep, *hammer == "denied"); err != nil {
+		if err := askOn(ep, *proto, *hammer == "denied"); err != nil {
 			fail(err, 5)
 		}
 		return
 	}
-	f, err := dial(ep, *fastOpen)
+	f, err := dial(ep, *proto, *fastOpen)
+	if err == nil && *proto != "tcp" && *handoff == "" && !*checkIO {
+		err = answer(f)
+	}
 	if err != nil {
 		if errors.Is(err, unix.EPERM) {
 			fail(err, 3)
@@ -86,7 +90,20 @@ func fail(err error, code int) {
 	os.Exit(code)
 }
 
-func dial(ep netip.AddrPort, fastOpen bool) (_ *os.File, retErr error) {
+// answer waits for what the echo listener says to "hello" over UDP.
+func answer(f *os.File) error {
+	if err := ready(int(f.Fd()), unix.POLLIN); err != nil {
+		return err
+	}
+	b := make([]byte, 2)
+	if n, _, err := unix.Recvfrom(int(f.Fd()), b, 0); err != nil || n != 1 || b[0] != 'g' {
+		return fmt.Errorf("no answer: n=%d err=%w", n, err)
+	}
+	return nil
+}
+
+// dial connects. Over UDP it also says hello, without a connection if proto is datagram.
+func dial(ep netip.AddrPort, proto string, fastOpen bool) (_ *os.File, retErr error) {
 	family := unix.AF_INET
 	var sa unix.Sockaddr
 	if ep.Addr().Is4() {
@@ -103,7 +120,11 @@ func dial(ep netip.AddrPort, fastOpen bool) (_ *os.File, retErr error) {
 		}
 		sa = to
 	}
-	fd, err := unix.Socket(family, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, unix.IPPROTO_TCP)
+	kind, number := unix.SOCK_STREAM, unix.IPPROTO_TCP
+	if proto != "tcp" {
+		kind, number = unix.SOCK_DGRAM, unix.IPPROTO_UDP
+	}
+	fd, err := unix.Socket(family, kind|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, number)
 	if err != nil {
 		return nil, err
 	}
@@ -116,6 +137,12 @@ func dial(ep netip.AddrPort, fastOpen bool) (_ *os.File, retErr error) {
 		if err := unix.SetsockoptInt(fd, unix.IPPROTO_IPV6, unix.IPV6_V6ONLY, 0); err != nil {
 			return nil, err
 		}
+	}
+	if proto == "datagram" {
+		if err := unix.Sendto(fd, []byte("hello"), 0, sa); err != nil {
+			return nil, err
+		}
+		return os.NewFile(uintptr(fd), "protected-datagram"), nil
 	}
 	if fastOpen {
 		err = unix.Sendto(fd, []byte("test"), unix.MSG_FASTOPEN, sa)
@@ -151,17 +178,25 @@ func dial(ep netip.AddrPort, fastOpen bool) (_ *os.File, retErr error) {
 	if actual != netip.AddrPortFrom(ep.Addr().WithZone(""), ep.Port()) {
 		return nil, fmt.Errorf("peer %s differs from requested %s", actual, ep)
 	}
-	return os.NewFile(uintptr(fd), "protected-tcp"), nil
+	if proto == "udp" {
+		if _, err := unix.Write(fd, []byte("hello")); err != nil {
+			return nil, err
+		}
+	}
+	return os.NewFile(uintptr(fd), "protected-"+proto), nil
 }
 
 // askOn connects again and again. It prints how often when it is told to stop, and
 // fails at the first answer that is another one.
-func askOn(ep netip.AddrPort, denied bool) error {
+func askOn(ep netip.AddrPort, proto string, denied bool) error {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, unix.SIGTERM)
 	for n := 1; ; n++ {
-		f, err := dial(ep, false)
+		f, err := dial(ep, proto, false)
 		if err == nil {
+			if proto != "tcp" {
+				err = answer(f)
+			}
 			_ = f.Close()
 		}
 		if denied != errors.Is(err, unix.EPERM) || !denied && err != nil {
@@ -180,31 +215,17 @@ func askOn(ep netip.AddrPort, denied bool) error {
 }
 
 // measureConnections prints the median of many rounds, each of which connects,
-// sends a byte, gets it back and closes.
-func measureConnections() error {
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
+// sends a byte, gets it back and closes. Network is tcp4 or udp4.
+func measureConnections(network string) error {
+	to, err := listen(network)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = l.Close() }()
-	go func() {
-		b := make([]byte, 1)
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			if _, err := c.Read(b); err == nil {
-				_, _ = c.Write(b)
-			}
-			_ = c.Close()
-		}
-	}()
 	b := []byte("m")
 	took := make([]time.Duration, 5000)
 	for i := range took {
 		start := time.Now()
-		c, err := net.Dial("tcp4", l.Addr().String())
+		c, err := net.Dial(network, to)
 		if err != nil {
 			return err
 		}
@@ -220,6 +241,46 @@ func measureConnections() error {
 	slices.Sort(took)
 	fmt.Println(took[len(took)/2].Nanoseconds())
 	return nil
+}
+
+// listen sends back one byte of each connection, or each datagram, until the process
+// ends. It returns its address.
+func listen(network string) (string, error) {
+	if network == "udp4" {
+		l, err := net.ListenPacket(network, "127.0.0.1:0")
+		if err != nil {
+			return "", err
+		}
+		go func() {
+			b := make([]byte, 1)
+			for {
+				_, from, err := l.ReadFrom(b)
+				if err != nil {
+					return
+				}
+				_, _ = l.WriteTo(b, from)
+			}
+		}()
+		return l.LocalAddr().String(), nil
+	}
+	l, err := net.Listen(network, "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	go func() {
+		b := make([]byte, 1)
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			if _, err := c.Read(b); err == nil {
+				_, _ = c.Write(b)
+			}
+			_ = c.Close()
+		}
+	}()
+	return l.Addr().String(), nil
 }
 
 func ready(fd int, events int16) error {

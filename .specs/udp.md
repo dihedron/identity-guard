@@ -1,6 +1,6 @@
 # Names and time over UDP
 
-- **Status:** Approved, 2027-01-01, as stage 4b: it is in 0.1.0, and is built before the acceptance. OpenStack has its DNS at other addresses as a rule, and does not need it
+- **Status:** Approved and built, 2027-01-01, as stage 4b, for 0.1.0. OpenStack has its DNS at other addresses as a rule, and does not need it
 - **Related specs:** [roadmap.md](roadmap.md), [policies.md](policies.md), [acceptance.md](acceptance.md)
 
 Written before the configuration had its four lists ([policies.md](policies.md)), and adapted to them: what was `everyone: true` is a policy for any process of any user.

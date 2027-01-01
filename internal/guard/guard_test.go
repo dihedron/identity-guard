@@ -20,7 +20,7 @@ func TestMapABI(t *testing.T) {
 	for name, c := range map[string]struct {
 		value any
 		want  int
-	}{"policy_key": {Key{}, 48}, "settings": {settings{}, 40}, "refusal_key": {refusalKey{}, 48}, "refusal": {refusal{}, 88}} {
+	}{"policy_key": {Key{}, 48}, "settings": {settings{}, 40}, "refusal_key": {refusalKey{}, 56}, "refusal": {refusal{}, 88}} {
 		if got := binary.Size(c.value); got != c.want {
 			t.Errorf("%s has %d bytes, and %d in C", name, got, c.want)
 		}
@@ -30,25 +30,27 @@ func TestMapABI(t *testing.T) {
 func TestKeys(t *testing.T) {
 	v4, v6 := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("fd00::1")
 	got := keys([]config.Rule{
-		{UID: 7, Process: "a", Address: v4, Port: 80, Action: config.Allow},
-		{UID: 7, Process: "a", Address: v4, Port: 81, Action: config.Allow},
-		{UID: 7, Process: "a", Address: v6, Action: config.Allow},
-		{UID: config.AnyUser, Address: v4, Port: 80, Action: config.Deny},
-		{UID: config.AnyUser, Address: v6, Action: config.Deny},
+		{UID: 7, Process: "a", Proto: "tcp", Address: v4, Port: 80, Action: config.Allow},
+		{UID: 7, Process: "a", Proto: "tcp", Address: v4, Port: 81, Action: config.Allow},
+		{UID: 7, Process: "a", Proto: "tcp", Address: v6, Action: config.Allow},
+		{UID: 7, Process: "a", Proto: "udp", Address: v4, Action: config.Allow},
+		{UID: config.AnyUser, Proto: "tcp", Address: v4, Port: 80, Action: config.Deny},
+		{UID: config.AnyUser, Proto: "udp", Address: v6, Action: config.Deny},
 	}, map[string]identity.FileID{"a": {Ino: 5, Dev: 3, Gen: 9}})
 	want := map[Key]uint8{}
-	add := func(k Key, ip netip.Addr, port uint32, value uint8) {
-		k.Address, k.Port, k.Protocol = ip.As16(), port, 6
+	add := func(k Key, protocol uint32, ip netip.Addr, port uint32, value uint8) {
+		k.Address, k.Port, k.Protocol = ip.As16(), port, protocol
 		want[k] = value
 	}
 	a, anyone := Key{File: identity.FileID{Ino: 5, Dev: 3, Gen: 9}, UID: 7}, Key{UID: 1<<32 - 1}
-	add(a, v4, 0, allowSome)
-	add(a, v4, 80, allow)
-	add(a, v4, 81, allow)
-	add(a, v6, 0, allow)
-	add(anyone, v4, 0, denySome)
-	add(anyone, v4, 80, deny)
-	add(anyone, v6, 0, deny)
+	add(a, 6, v4, 0, allowSome)
+	add(a, 6, v4, 80, allow)
+	add(a, 6, v4, 81, allow)
+	add(a, 6, v6, 0, allow)
+	add(a, 17, v4, 0, allow)
+	add(anyone, 6, v4, 0, denySome)
+	add(anyone, 6, v4, 80, deny)
+	add(anyone, 17, v6, 0, deny)
 	if !maps.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
@@ -70,7 +72,7 @@ func TestObjectABI(t *testing.T) {
 	}{
 		"settings":       {4, 40, 1, ebpf.Array},
 		"protected":      {16, 1, config.MaxAddresses, ebpf.Hash},
-		"refusals":       {48, 88, 4096, ebpf.LRUHash},
+		"refusals":       {56, 88, 4096, ebpf.LRUHash},
 		"refused":        {4, 8, 1, ebpf.Array},
 		"refusal_events": {0, 0, 65536, ebpf.RingBuf},
 		"policies":       {48, 1, 2 * config.MaxPolicies, ebpf.Hash},
@@ -183,5 +185,23 @@ func TestUringEventABI(t *testing.T) {
 	}
 	if _, err := decodeUringEvent(b.Bytes()); err == nil {
 		t.Fatal("invalid event accepted")
+	}
+}
+
+// TestProgramsObject reads the second compiled object, and what its program writes.
+func TestProgramsObject(t *testing.T) {
+	spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(programsObject))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := spec.Programs["programs"]; p == nil || p.AttachType != ebpf.AttachTraceIter || p.AttachTo != "bpf_prog" || len(spec.Programs) != 1 {
+		t.Errorf("unexpected programs: %+v", spec.Programs)
+	}
+	var written []byte
+	for _, id := range []uint32{7, 1 << 20} {
+		written = binary.NativeEndian.AppendUint32(written, id)
+	}
+	if got := parseIDs(written); len(got) != 2 || !got[7] || !got[1<<20] {
+		t.Errorf("read %v", got)
 	}
 }

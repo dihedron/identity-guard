@@ -68,6 +68,8 @@ pids+=("$allowed" "$denied")
 for i in $(seq 50); do
 	finish TERM
 	start "$([[ $((i % 2)) -eq 0 ]] && echo good || echo other)"
+	# what only the new policies allow works as soon as they are in force
+	[[ $((i % 2)) -eq 0 ]] || "$dir/a" -address 127.0.0.2:18079 >/dev/null
 done
 echo "RESTARTS 50, with a change each"
 for _ in $(seq 50); do finish KILL; start good; done
@@ -91,7 +93,7 @@ echo "HAMMER $(cat "$dir/allowed") times allowed, $(cat "$dir/denied") times ref
 
 # what the kernel has, in the words of the configuration
 "$dir/guard" policy show --config "$dir/good.yaml" | tee "$dir/show"
-grep -qE "^127.0.0.2 +18080 +root +$dir/a +allow$" "$dir/show"
+grep -qE "^127.0.0.2 +tcp +18080 +root +$dir/a +allow$" "$dir/show"
 grep -q 'Mode: enforce, io_uring: compatible, refusals: ' "$dir/show"
 if grep -q 'has changed' "$dir/show"; then exit 1; fi
 grep -q 'has changed since' <<<"$("$dir/guard" policy show --config "$dir/other.yaml")"

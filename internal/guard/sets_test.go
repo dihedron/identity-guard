@@ -140,17 +140,17 @@ func TestStateTable(t *testing.T) {
 		addresses: []netip.Addr{v6, v4, netip.MustParseAddr("192.0.2.2")},
 		paths:     map[identity.FileID]string{program: "/opt/a"},
 		keys: keys([]config.Rule{
-			{Process: "a", UID: 0, Address: v4, Port: 80, Action: config.Allow},
-			{Process: "b", UID: 4294967294, Address: v4, Port: 80, Action: config.Allow},
-			{UID: config.AnyUser, Address: v6, Action: config.Deny},
+			{Process: "a", UID: 0, Proto: "tcp", Address: v4, Port: 80, Action: config.Allow},
+			{Process: "b", UID: 4294967294, Proto: "tcp", Address: v4, Port: 80, Action: config.Allow},
+			{UID: config.AnyUser, Proto: "udp", Address: v6, Action: config.Deny},
 		}, map[string]identity.FileID{"a": program, "b": {Ino: 6}}),
 	}
-	const want = `ADDRESS    PORT  USER            PROCESS    ACTION
-192.0.2.1  80    root            /opt/a     allow
-192.0.2.1  80    uid 4294967294  not known  allow
-fd00::1    any   any             any        deny
-192.0.2.2  any   (everyone)                 closed
-fd00::1    any   (everyone)                 closed
+	const want = `ADDRESS    PROTO  PORT  USER            PROCESS    ACTION
+192.0.2.1  tcp    80    root            /opt/a     allow
+192.0.2.1  tcp    80    uid 4294967294  not known  allow
+fd00::1    udp    any   any             any        deny
+192.0.2.2  any    any   (everyone)                 closed
+fd00::1    any    any   (everyone)                 closed
 `
 	var out bytes.Buffer
 	if err := s.Table(&out); err != nil || out.String() != want {

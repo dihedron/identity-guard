@@ -30,7 +30,7 @@ import (
 //go:embed guard.bpf.o
 var object []byte
 
-// Key is what a policy is for: a program, a user, an address and a port. Like
+// Key is what a policy is for: a program, a user, a protocol, an address and a port. Like
 // settings, it has the layout of the map in C.
 type Key struct {
 	File     identity.FileID // zero for any program
@@ -41,7 +41,8 @@ type Key struct {
 	_        uint32
 }
 
-const tcp = 6
+// protocols are the numbers that the kernel has for what a policy can be about.
+var protocols = map[string]uint32{"tcp": 6, "udp": 17}
 
 // The values of a policy, as in C. There is always an entry with port 0, which is
 // for any port or says that the ports have their own.
@@ -108,13 +109,13 @@ func Verify(c config.Config, drop func(error)) (*Verified, error) {
 func keys(rules []config.Rule, ids map[string]identity.FileID) map[Key]uint8 {
 	out := map[Key]uint8{}
 	for _, r := range rules {
-		k := Key{File: ids[r.Process], UID: r.UID, Address: r.Address.As16(), Protocol: tcp}
+		k := Key{File: ids[r.Process], UID: r.UID, Address: r.Address.As16(), Protocol: protocols[r.Proto]}
 		one, some := uint8(allow), uint8(allowSome)
 		if r.Action == config.Deny {
 			one, some = deny, denySome
 		}
 		if r.Port != 0 {
-			out[k] = some // never over any: no address has both
+			out[k] = some // never over any: no address has both for one protocol
 			k.Port = uint32(r.Port)
 		}
 		out[k] = one

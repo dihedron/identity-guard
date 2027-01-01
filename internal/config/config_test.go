@@ -58,12 +58,12 @@ func TestWriteOut(t *testing.T) {
 	rules := c.WriteOut(uids)
 	var got []string
 	for _, r := range rules {
-		got = append(got, fmt.Sprintf("%s %q %d %s %d", r.Action, r.Process, r.UID, r.Address, r.Port))
+		got = append(got, fmt.Sprintf("%s %q %d %s %s %d", r.Action, r.Process, r.UID, r.Proto, r.Address, r.Port))
 	}
 	want := []string{
-		`allow "plugin" 500 169.254.169.254 80`, `allow "plugin" 500 fe80::a9fe:a9fe 80`,
-		`allow "tool" 4294967295 169.254.170.2 80`, `allow "tool" 4294967295 169.254.170.2 8080`,
-		`deny "tool" 998 169.254.170.2 80`, `deny "tool" 998 169.254.170.2 8080`,
+		`allow "plugin" 500 tcp 169.254.169.254 80`, `allow "plugin" 500 tcp fe80::a9fe:a9fe 80`,
+		`allow "tool" 4294967295 tcp 169.254.170.2 80`, `allow "tool" 4294967295 tcp 169.254.170.2 8080`,
+		`deny "tool" 998 tcp 169.254.170.2 80`, `deny "tool" 998 tcp 169.254.170.2 8080`,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("got  %q\nwant %q", got, want)
@@ -82,6 +82,25 @@ func TestWriteOut(t *testing.T) {
 	c = parse(t, change(t, "{process: plugin, user: spire, destination: metadata", "{process: plugin, user: spire, destination: metadata, action: allow}\n  - {process: any, user: spire, destination: closed"))
 	if rules = c.WriteOut(uids); rules[2].Process != "" || rules[2].Port != 0 {
 		t.Errorf("%v", rules)
+	}
+}
+
+// TestOpenOverUDP has names for everyone beside the service that is closed.
+func TestOpenOverUDP(t *testing.T) {
+	names := func(ports string) string {
+		text := change(t, "  closed:", "  names:\n    - {proto: udp, address: 169.254.169.254, ports: "+ports+"}\n  closed:")
+		return strings.Replace(text, "policies:", "policies:\n  - {process: any, user: any, destination: names, action: allow}", 1)
+	}
+	c := parse(t, names("[53, 123]"))
+	rules := c.WriteOut(nil)
+	if r := rules[0]; r.Proto != "udp" || r.Process != "" || r.UID != AnyUser || r.Port != 53 || rules[1].Port != 123 || rules[2].Proto != "tcp" {
+		t.Errorf("%v", rules)
+	}
+	if len(c.Wide()) != 2 {
+		t.Errorf("no warning of what is open: %v", c.Wide())
+	}
+	if _, err := Parse(strings.NewReader(names("any"))); err == nil || !strings.Contains(err.Error(), "without protection") {
+		t.Errorf("got %v", err)
 	}
 }
 
@@ -117,14 +136,18 @@ func TestInvalid(t *testing.T) {
 		"broadcast":            {"192.0.2.1", "255.255.255.255", "one machine"},
 		"unspecified":          {"fe80::a9fe:a9fe", "::", "one machine"},
 		"no address":           {"closed:\n    - {proto: tcp, address: 192.0.2.1, ports: any}", "closed: []", "at least one address"},
-		"udp":                  {"{proto: tcp, address: 192.0.2.1", "{proto: udp, address: 192.0.2.1", "proto must be tcp"},
-		"no proto":             {"{proto: tcp, address: 192.0.2.1", "{address: 192.0.2.1", "proto must be tcp"},
+		"udp":                  {"{proto: tcp, address: 192.0.2.1", "{proto: udp, address: 192.0.2.1", ""},
+		"another proto":        {"{proto: tcp, address: 192.0.2.1", "{proto: icmp, address: 192.0.2.1", "proto must be tcp or udp"},
+		"no proto":             {"{proto: tcp, address: 192.0.2.1", "{address: 192.0.2.1", "proto must be tcp or udp"},
+		"same port, udp":       {"{proto: tcp, address: 192.0.2.1, ports: any}", "{proto: udp, address: 169.254.169.254, ports: [80]}", ""},
+		"udp beside any":       {"{proto: tcp, address: 192.0.2.1, ports: any}", "{proto: udp, address: 169.254.169.254, ports: any}", ""},
+		"udp twice":            {"{proto: tcp, address: 192.0.2.1, ports: any}", "{proto: udp, address: 192.0.2.1, ports: [53, 53]}", "twice with udp port 53"},
 		"no port":              {"ports: any", "ports: []", "needs ports"},
 		"port 0":               {"[80, 8080]", "[0]", "ports: any"},
 		"port too large":       {"[80, 8080]", "[65536]", "65536"},
 		"port as a word":       {"ports: any", "ports: all", "the word any"},
-		"port twice":           {"[80, 8080]", "[80, 80]", "twice with port 80"},
-		"address and port":     {"address: 169.254.170.2, ports: [80", "address: 169.254.169.254, ports: [80", "twice with port 80"},
+		"port twice":           {"[80, 8080]", "[80, 80]", "twice with tcp port 80"},
+		"address and port":     {"address: 169.254.170.2, ports: [80", "address: 169.254.169.254, ports: [80", "twice with tcp port 80"},
 		"any beside a port":    {"address: 169.254.170.2", "address: 192.0.2.1", "once with any port"},
 		"any after a port":     {"192.0.2.1", "169.254.169.254", "once with any port"},
 		"another port":         {"{proto: tcp, address: 192.0.2.1, ports: any}", "{proto: tcp, address: 169.254.170.2, ports: [443]}", ""},

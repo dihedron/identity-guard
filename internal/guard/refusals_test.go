@@ -54,7 +54,7 @@ func try(observe bool) (*fake, *reporter, *bytes.Buffer) {
 }
 
 func key(port uint32) refusalKey {
-	return refusalKey{Ino: 7, Dev: 1, UID: 4294967294, EUID: 4294967294, IP: netip.MustParseAddr("169.254.169.254").As16(), Port: port, Reason: 1}
+	return refusalKey{Ino: 7, Dev: 1, UID: 4294967294, EUID: 4294967294, IP: netip.MustParseAddr("169.254.169.254").As16(), Port: port, Protocol: 6, Reason: 1}
 }
 
 // expect compares the lines without their time, and empties the text.
@@ -73,7 +73,7 @@ func expect(t *testing.T, out *bytes.Buffer, want ...string) {
 
 func TestReportsOnceAndThenTheCount(t *testing.T) {
 	f, r, out := try(false)
-	line := `level=WARN msg=refused user="" uid=4294967294 program=/usr/bin/curl pid=0 target=169.254.169.254:80 reason="no policy" count=`
+	line := `level=WARN msg=refused user="" uid=4294967294 program=/usr/bin/curl pid=0 target=169.254.169.254:80 protocol=tcp reason="no policy" count=`
 
 	f.refuse(key(80), 1)
 	r.fresh(key(80))
@@ -118,6 +118,17 @@ func TestReportSaysWhatItKnows(t *testing.T) {
 	r.fresh(k)
 	k.IP = netip.MustParseAddr("fe80::a9fe:a9fe").As16()
 	k.Port = 80
+	k.Protocol = 17
+	f.refuse(k, 1)
+	r.fresh(k)
+	k.Protocol = 1
+	f.refuse(k, 1)
+	r.fresh(k)
+	for _, want := range []string{"protocol=udp", "protocol=1 "} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %s: %s", want, out)
+		}
+	}
 	if got := k.target(); got != "[fe80::a9fe:a9fe]:80" {
 		t.Errorf("an address of IPv6: %s", got)
 	}
@@ -208,7 +219,7 @@ func FuzzDecodeRefusal(f *testing.F) {
 	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, sample []byte) {
 		k, err := decodeRefusal(sample)
-		if (err == nil) != (len(sample) == 48) {
+		if (err == nil) != (len(sample) == 56) {
 			t.Fatalf("%d bytes: %v", len(sample), err)
 		}
 		_ = k.target()

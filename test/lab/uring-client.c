@@ -99,7 +99,8 @@ static int parse_local(const char *ip, struct sockaddr_storage *addr)
     return -EINVAL;
 }
 
-static int network(const char *ip, int async_fixed, int inherited_fd)
+// With datagrams, the socket is one of UDP, which also says hello for its first answer.
+static int network(const char *ip, int async_fixed, int inherited_fd, int datagrams)
 {
     struct sockaddr_storage addr;
     int fd = inherited_fd, len = 0;
@@ -107,7 +108,8 @@ static int network(const char *ip, int async_fixed, int inherited_fd)
         len = parse_local(ip, &addr);
         if (len < 0)
             return len;
-        fd = socket(addr.ss_family, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP);
+        fd = socket(addr.ss_family, (datagrams ? SOCK_DGRAM : SOCK_STREAM) | SOCK_CLOEXEC,
+                    datagrams ? IPPROTO_UDP : IPPROTO_TCP);
         if (fd < 0)
             return -errno;
     }
@@ -135,6 +137,14 @@ static int network(const char *ip, int async_fixed, int inherited_fd)
         ret = complete(&ring);
         if (ret < 0)
             goto out;
+        if (datagrams) {
+            s = sqe(&ring);
+            io_uring_prep_send(s, sqefd, "hello", 5, 0);
+            s->flags = flags;
+            ret = complete(&ring);
+            if (ret < 0)
+                goto out;
+        }
     }
     ret = echo_io(&ring, sqefd, flags);
 out:
@@ -170,18 +180,18 @@ int main(int argc, char **argv)
     int ret;
     if (argc == 2 && (!strcmp(argv[1], "normal") || !strcmp(argv[1], "personality") || !strcmp(argv[1], "sqpoll"))) {
         ret = nop(argv[1]);
-    } else if (argc == 3 && (!strcmp(argv[1], "network") || !strcmp(argv[1], "async-fixed"))) {
-        ret = network(argv[2], !strcmp(argv[1], "async-fixed"), -1);
+    } else if (argc == 3 && (!strcmp(argv[1], "network") || !strcmp(argv[1], "async-fixed") || !strcmp(argv[1], "datagrams"))) {
+        ret = network(argv[2], strcmp(argv[1], "network"), -1, !strcmp(argv[1], "datagrams"));
     } else if (argc == 3 && !strcmp(argv[1], "inherited")) {
         char *end;
         long fd = strtol(argv[2], &end, 10);
         if (*end || fd < 3 || fd > 2147483647)
             return 2;
-        ret = network(NULL, 0, (int)fd);
+        ret = network(NULL, 0, (int)fd, 0);
     } else if (argc == 4 && !strcmp(argv[1], "handoff")) {
         ret = handoff(argv[2], argv[3]);
     } else {
-        fprintf(stderr, "usage: %s normal|personality|sqpoll|network IP|async-fixed IP|handoff IP EXE\n", argv[0]);
+        fprintf(stderr, "usage: %s normal|personality|sqpoll|network IP|async-fixed IP|datagrams IP|handoff IP EXE\n", argv[0]);
         return 2;
     }
     if (ret < 0) {

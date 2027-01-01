@@ -3,6 +3,11 @@
 # namespace, which two cables connect with the virtual machine. So the service is not
 # on the machine itself, as in a cloud. The link-local address is at both cables.
 set -euo pipefail
+if command -v nmcli >/dev/null; then
+	# or it waits 45 seconds for DHCP on the cables, and then takes their addresses away
+	printf '[keyfile]\nunmanaged-devices=interface-name:ig*\n' >/etc/NetworkManager/conf.d/identity-guard-lab.conf
+	nmcli general reload
+fi
 ip netns add service
 for i in 0 1; do
 	ip link add "ig$i" type veth peer name "far$i" netns service

@@ -33,6 +33,8 @@ destinations:
   echo:
     - {proto: tcp, address: 127.0.0.2, ports: [18080], local: true}
     - {proto: tcp, address: "fd00:6967::2", ports: [18080]}
+    - {proto: udp, address: 127.0.0.2, ports: [18080], local: true}
+    - {proto: udp, address: "fd00:6967::2", ports: [18080]}
 users: {root: {name: root}, nobody: {name: nobody}}
 processes:
   a: {path: "$dir/a", sha256: "$hash", dynamic: true}
@@ -60,6 +62,7 @@ done
 for address in 127.0.0.2 fd00:6967::2; do
   timeout 10 "$dir/unlisted" network "$address"
   timeout 10 "$dir/unlisted" async-fixed "$address"
+  timeout 10 "$dir/unlisted" datagrams "$address"
   timeout 10 "$dir/unlisted" handoff "$address" "$dir/unlisted"
 done
 have_sqpoll=0
@@ -70,6 +73,7 @@ else
 fi
 
 start_guard() {
+  : > "$dir/guard.log" # or the log of the one before says that it is in force
   "$dir/guard" service start --config "$1" > "$dir/guard.log" 2>&1 &
   guard_pid=$!
   for _ in $(seq 1 100); do
@@ -99,6 +103,9 @@ network_matrix() {
     allow runuser -u nobody -- "$dir/b" async-fixed "$address"
     deny runuser -u nobody -- "$dir/a" network "$address"
     deny "$dir/unlisted" async-fixed "$address"
+    allow "$dir/a" datagrams "$address"
+    deny runuser -u nobody -- "$dir/a" datagrams "$address"
+    deny "$dir/unlisted" datagrams "$address"
     allow "$dir/a" handoff "$address" "$dir/b"
     deny "$dir/a" handoff "$address" "$dir/unlisted"
   done

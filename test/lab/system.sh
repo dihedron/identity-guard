@@ -5,7 +5,7 @@ if command -v apt-get >/dev/null; then
 	package=/root/identity-guard.deb
 	tools() {
 		apt-get update -qq
-		apt-get install -y -qq gcc pkg-config liburing-dev python3 python3-yaml btrfs-progs >/dev/null
+		apt-get install -y -qq gcc pkg-config liburing-dev python3 python3-yaml btrfs-progs dnsmasq-base >/dev/null
 	}
 	install_package() { dpkg -i "$package" >/dev/null; }
 	remove_package() { apt-get remove -y -qq identity-guard >/dev/null; }
@@ -21,7 +21,7 @@ if command -v apt-get >/dev/null; then
 else
 	package=/root/identity-guard.rpm
 	tools() {
-		dnf install -y -q gcc pkgconf-pkg-config python3 python3-pyyaml e2fsprogs iproute >/dev/null
+		dnf install -y -q gcc pkgconf-pkg-config python3 python3-pyyaml e2fsprogs iproute dnsmasq >/dev/null
 		dnf install -y -q --enablerepo=crb liburing-devel >/dev/null
 	}
 	install_package() { rpm -U --force "$package"; }

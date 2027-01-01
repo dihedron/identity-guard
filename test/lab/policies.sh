@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run ONLY on a disposable Linux VM with fs-verity and the BPF LSM active.
-# Targets TCP listeners on its own addresses (addresses.sh), never a cloud metadata endpoint.
+# Targets listeners of TCP and UDP on its own addresses (addresses.sh), never a cloud metadata endpoint.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 [[ "$(id -u)" == 0 ]] || { echo "run as root on a disposable Linux VM"; exit 1; }
@@ -42,6 +42,15 @@ destinations:
   shared: [{proto: tcp, address: 127.0.0.5, ports: [18080], local: true}]
   tool: [{proto: tcp, address: 127.0.0.6, ports: any, local: true}]
   home: [{proto: tcp, address: 127.0.0.7, ports: [18079], local: true}]
+  # the port that is for a few over TCP is for everyone over UDP
+  names:
+    - {proto: udp, address: 127.0.0.2, ports: [18080], local: true}
+    - {proto: udp, address: "fd00:6967::2", ports: [18080]}
+  # and here the other way round
+  time:
+    - {proto: udp, address: 127.0.0.5, ports: [18080], local: true}
+    - {proto: udp, address: "fd00:6967::3", ports: [18080]}
+  every-port: [{proto: udp, address: "fe80::a9fe:a9fe", ports: any}]
 users:
   root: {uid: 0}
   nobody: {name: nobody}
@@ -67,10 +76,15 @@ policies:
   - {process: a, user: nobody, destination: tool, action: deny}
   # one user with whatever
   - {process: any, user: nobody, destination: home, action: allow}
+  - {process: any, user: any, destination: names, action: allow}
+  - {process: b, user: root, destination: time, action: allow}
+  - {process: b, user: nobody, destination: time, action: allow}
+  - {process: a, user: root, destination: every-port, action: allow}
 YAML
 "$dir/guard" config check --config "$dir/config.yaml" | tee "$dir/table"
 grep -qE "^second +daemon +$dir/c +allow +tcp +fd00:6967::3 +18079, 18080$" "$dir/table"
 grep -qE "^shared +daemon +any +deny +tcp +127.0.0.5 +18080$" "$dir/table"
+grep -qE "^names +any +any +allow +udp +127.0.0.2 +18080$" "$dir/table"
 grep -qE "^closed +\(everyone\) +closed +tcp +127.0.0.4 +any$" "$dir/table"
 python3 test/lab/model.py <"$dir/config.yaml" >"$dir/matrix"
 sed "s/$hash/$(printf '%064d' 0)/g" "$dir/config.yaml" > "$dir/bad.yaml"
@@ -87,11 +101,12 @@ for _ in $(seq 1 50); do
 done
 # Before the guard an unlisted test client can connect to every listener: a refusal
 # later on is not simply because nobody listens there.
-while read -r _ _ _ address; do
-  [[ "$("$dir/unlisted" -address "$address" </dev/null)" == CONNECTED ]]
+while read -r _ _ _ address way; do
+  [[ "$("$dir/unlisted" -address "$address" -proto "$way" </dev/null)" == CONNECTED ]]
 done < <(grep ' root unlisted ' "$dir/matrix")
 
 start_guard() {
+  : > "$dir/guard.log" # or the log of the one before says that it is in force
   "$dir/guard" service start --config "$1" > "$dir/guard.log" 2>&1 &
   guard_pid=$!
   for _ in $(seq 1 100); do
@@ -123,10 +138,10 @@ denied() {
 
 start_guard "$dir/config.yaml"
 grep -q 'msg="nobody may reach this destination" destination=closed' "$dir/guard.log"
-[[ "$(grep -c 'msg="a policy allows more than one process of one user"' "$dir/guard.log")" == 3 ]]
-# Every user, with every program, at every address and port.
-while read -r verdict user exe address; do
-  "$verdict" "$user" "$exe" -address "$address" </dev/null
+[[ "$(grep -c 'msg="a policy allows more than one process of one user"' "$dir/guard.log")" == 4 ]]
+# Every user, with every program, at every address and port, over TCP and UDP.
+while read -r verdict user exe address way; do
+  "$verdict" "$user" "$exe" -address "$address" -proto "$way" </dev/null
 done <"$dir/matrix"
 # Two users at once: what one of them may do is not enough, and what is denied to one
 # of them is denied.
@@ -161,6 +176,14 @@ for address in 127.0.0.2:18080 '[::ffff:127.0.0.2]:18080' '[fd00:6967::2]:18080'
   # Root is not implicitly exempt even when using an inherited socket.
   "$dir/a" -address "$address" -handoff "$dir/unlisted" -via inherit -expect-deny
 done
+# The same for a connected socket of UDP.
+for address in 127.0.0.5:18080 '[::ffff:127.0.0.5]:18080' '[fd00:6967::3]:18080'; do
+  runuser -u nobody -- "$dir/b" -address "$address" -proto udp -io
+  for via in inherit rights; do
+    "$dir/b" -address "$address" -proto udp -handoff "$dir/b" -via "$via"
+    "$dir/b" -address "$address" -proto udp -handoff "$dir/unlisted" -via "$via" -expect-deny
+  done
+done
 # A policy for one destination is none for the other, in the same hands.
 for address in 127.0.0.3:18080 '[fd00:6967::3]:18080'; do
   for via in inherit rights; do
@@ -184,14 +207,17 @@ denied root unlisted
 
 # What a connection to another address costs, in turns, so that both see the same
 # machine. It only reports: a virtual machine is too noisy to fail for it.
-without=() with=()
+without=() with=() without_udp=() with_udp=()
 for _ in 1 2 3 4 5 6 7; do
   without+=("$("$dir/unlisted" -measure)")
+  without_udp+=("$("$dir/unlisted" -measure -proto udp)")
   start_guard "$dir/config.yaml"
   with+=("$("$dir/unlisted" -measure)")
+  with_udp+=("$("$dir/unlisted" -measure -proto udp)")
   stop_guard
   "$dir/guard" policy remove 2>/dev/null
 done
 median() { printf '%s\n' "$@" | sort -n | sed -n "$((($# + 1) / 2))p"; }
 x="$(median "${without[@]}")" y="$(median "${with[@]}")"
-echo "Integration test passed; a connection to another address: $x ns, with the policy $y ns ($(((y - x) * 1000 / x)) per mille)"
+u="$(median "${without_udp[@]}")" v="$(median "${with_udp[@]}")"
+echo "Integration test passed; a question over UDP to another address: $u ns, with the policy $v ns; a connection to another address: $x ns, with the policy $y ns ($(((y - x) * 1000 / x)) per mille)"

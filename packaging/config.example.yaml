@@ -9,8 +9,14 @@ mode: observe
 # addresses stay as they are. Look up those of your cloud in the manual.
 destinations:
   metadata:
-    - {proto: tcp, address: 169.254.169.254, ports: [80]} # or the word any
+    - {proto: tcp, address: 169.254.169.254, ports: [80]} # tcp or udp; ports can be the word any
     - {proto: tcp, address: "fe80::a9fe:a9fe", ports: [80]}
+
+  # Google Cloud and Oracle Cloud have DNS and time at the same address. There, add this
+  # and the policy for it below, or the machine finds no names any more.
+  # names-and-time:
+  #   - {proto: udp, address: 169.254.169.254, ports: [53, 123]}
+  #   - {proto: tcp, address: 169.254.169.254, ports: [53]}
 
 # Who: an account by its name, or by its number (uid: 998).
 users:
@@ -26,6 +32,7 @@ processes:
 # process and user can be the word any. The action is allow or deny, and deny wins.
 policies:
   - {process: openstack-plugin, user: spire, destination: metadata, action: allow}
+  # - {process: any, user: any, destination: names-and-time, action: allow}
 
 # compatible: unchanged io_uring behavior; no extra hooks attached.
 # audit: observe SQPOLL and explicit credential selections (host-wide).

@@ -37,7 +37,7 @@ const (
 var reasons = map[uint32]string{
 	1: "no policy",
 	2: "port",
-	3: "not TCP",
+	3: "protocol",
 	4: "real and effective user differ",
 	5: "not known",
 	6: "denied",
@@ -46,14 +46,16 @@ var reasons = map[uint32]string{
 // refusalKey is what makes refusals the same. Like refusal, it has the layout of
 // the map in C.
 type refusalKey struct {
-	Ino    uint64
-	Dev    uint32
-	UID    uint32
-	EUID   uint32
-	IP     [16]byte // IPv4 as ::ffff:a.b.c.d, zero if not known
-	Port   uint32
-	Reason uint32
-	Gen    uint32
+	Ino      uint64
+	Dev      uint32
+	UID      uint32
+	EUID     uint32
+	IP       [16]byte // IPv4 as ::ffff:a.b.c.d, zero if not known
+	Port     uint32
+	Reason   uint32
+	Gen      uint32
+	Protocol uint32 // 0 if not known
+	_        uint32
 }
 
 // refusal is what the kernel keeps of refusals with the same key.
@@ -148,7 +150,11 @@ func (r *reporter) report(k refusalKey, now refusal) {
 	if reason == "" {
 		reason = strconv.FormatUint(uint64(k.Reason), 10)
 	}
-	r.log.Warn(r.message, append(attrs, "program", r.program(k, now), "pid", now.PID, "target", k.target(), "reason", reason, "count", count)...)
+	attrs = append(attrs, "program", r.program(k, now), "pid", now.PID, "target", k.target())
+	if k.Protocol != 0 {
+		attrs = append(attrs, "protocol", protocolName(k.Protocol))
+	}
+	r.log.Warn(r.message, append(attrs, "reason", reason, "count", count)...)
 }
 
 // summary reports what went on since the last one, and then the totals if
@@ -203,6 +209,16 @@ func (k refusalKey) target() string {
 		return "not known"
 	}
 	return netip.AddrPortFrom(ip, uint16(k.Port)).String() //nolint:gosec // the kernel has 16 bits
+}
+
+// protocolName is the word for a protocol, or its number.
+func protocolName(number uint32) string {
+	for name, n := range protocols {
+		if n == number {
+			return name
+		}
+	}
+	return strconv.FormatUint(uint64(number), 10)
 }
 
 // userName is the name of a user in /etc/passwd, or nothing.

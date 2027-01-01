@@ -116,6 +116,8 @@ kill "$hammer"
 wait "$hammer" || { cat /root/hammer.log; exit 1; }
 echo "UPGRADES $(cat /root/hammer.log) refusals, and nothing else"
 [[ "$(journalctl -u identity-guard --no-pager -o cat | grep -c 'msg=enforcing')" -ge 7 ]]
+# the service has fewer rights than root here, and must see all the same that the old policies go
+if journalctl -u identity-guard --no-pager -o cat | grep 'level=ERROR'; then exit 1; fi
 remove_package
 /root/agent
 [[ -z "$(ls /sys/fs/bpf/identity-guard)" ]]

@@ -23,17 +23,19 @@ lint: ## check that the code is clean (gofmt, go vet, golangci-lint); every buil
 # BPF_CLANG is the compiler of the policy. The same one gives the same bytes, and
 # CI compares them with what is in Git: change it together with the object.
 BPF_CLANG := silkeh/clang:20@sha256:10854c9a1b4b8fa550b7c2261d298d9d078f5b89aebd50e7576d8599419cbbfd
-BPF_OBJECT := internal/guard/guard.bpf.o
+BPF_OBJECTS := internal/guard/guard.bpf.o internal/guard/programs.bpf.o
 
 .PHONY: bpf
-bpf: ## compile the policy in a container into internal/guard/guard.bpf.o, which the program embeds
+bpf: ## compile the policy in a container into internal/guard, where the program embeds it
 	@$(CONTAINER) run --rm --user "$$(id -u):$$(id -g)" --network none -v "$(CURDIR)":/repo -w /repo $(BPF_CLANG) sh -ec '\
-		clang -O2 -g -target bpfel -mcpu=v3 -ffile-prefix-map=/repo=. -isystem bpf/libbpf -Wall -Werror -c bpf/guard.bpf.c -o $(BPF_OBJECT); \
-		llvm-strip -g $(BPF_OBJECT)'
+		for object in $(BPF_OBJECTS); do \
+			clang -O2 -g -target bpfel -mcpu=v3 -ffile-prefix-map=/repo=. -isystem bpf/libbpf -Wall -Werror -c "bpf/$$(basename "$$object" .o).c" -o "$$object"; \
+			llvm-strip -g "$$object"; \
+		done'
 
 .PHONY: check-bpf
 check-bpf: bpf ## fail if the policy in Git is not what its source gives
-	@git diff --exit-code --stat -- $(BPF_OBJECT) || { echo "$(BPF_OBJECT) is not what bpf/ gives: run make bpf and commit it" >&2; exit 1; }
+	@git diff --exit-code --stat -- $(BPF_OBJECTS) || { echo "$(BPF_OBJECTS): not what bpf/ gives: run make bpf and commit it" >&2; exit 1; }
 
 .PHONY: lab
 lab: snapshot ## run the policy for real on virtual machines made for it and deleted afterwards (test/lab, needs LXD)

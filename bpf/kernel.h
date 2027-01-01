@@ -111,6 +111,26 @@ struct msghdr {
     int msg_namelen;
 };
 
+// What programs.bpf.c gets of each program of the kernel.
+struct seq_file;
+
+struct bpf_iter_meta {
+    struct seq_file *seq;
+};
+
+struct bpf_prog_aux {
+    __u32 id;
+};
+
+struct bpf_prog {
+    struct bpf_prog_aux *aux;
+};
+
+struct bpf_iter__bpf_prog {
+    struct bpf_iter_meta *meta;
+    struct bpf_prog *prog;
+};
+
 #pragma clang attribute pop
 
 struct sockaddr;

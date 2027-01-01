@@ -1,6 +1,6 @@
 # Stage 5: the test in a real OpenStack, and release 0.1.0
 
-- **Status:** Draft, 2027-01-01. Waits for approval
+- **Status:** Approved, 2027-01-01. Comes after UDP ([udp.md](udp.md))
 - **Related specs:** [roadmap.md](roadmap.md), [persistence.md](persistence.md), [systems.md](systems.md)
 
 ## 1. Goal
@@ -36,12 +36,13 @@ On each of the five systems, unless the line says otherwise:
 | 6 | After a soft and a hard restart `cloud-init` ends without an error, has no policy, and is not in the log as refused |
 | 7 | An upgrade of the package leaves the policy in force. After the removal everybody gets through, and nothing is left |
 | 8 | Other traffic works: names, time, the repositories of the distribution, SSH |
+| 9 | Over UDP the metadata address is refused to everybody, as nobody has a policy for it there. In a second configuration a DNS server of the lab is a protected address: everyone looks up names there with UDP, and the other ports are refused |
 
 ## 4. The night
 
 Eight hours, from 22:00 to 06:00, on three guests: AlmaLinux 9 with the oldest kernel, Ubuntu 26.04 with the newest, and Debian 13. It is checked every hour.
 
-- **Load.** The allowed program and the refused ones ask all the time, over IPv4 and IPv6, while other connections are opened and closed beside them.
+- **Load.** The allowed program and the refused ones ask all the time, over IPv4 and IPv6, with TCP and with UDP, while other connections are opened and closed beside them.
 - **Faults,** at random moments and from a seed that is in the log: the service is killed, stopped and started; the configuration is changed to another good one and to a broken one; the package is installed again; the guest is restarted softly and hard; the metadata service of the DevStack is stopped for a minute.
 
 It has passed if:
@@ -81,4 +82,4 @@ When sections 3 and 4 have passed:
 3. The checks of section 3 run on all five systems, the night on three.
 4. The night lasts eight hours.
 5. If this OpenStack has no metadata service over IPv6, 0.1.0 is released all the same, and says so.
-6. UDP stays for later, as decided before.
+6. UDP is built before it, and is part of it.

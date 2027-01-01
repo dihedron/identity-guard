@@ -42,7 +42,7 @@ policies:
 | 4 | `action` is `allow` or `deny`, and always written. `deny` wins over `allow`, and the order of the lines does not count | A file that means the same in any order is easier to check. Without an `any`, `deny` is never needed: what no policy allows is refused |
 | 5 | A `deny` for a named process is an error if an `allow` for `process: any` covers the same user and destination | It would promise what it cannot keep: a copy of the program is another file, and `any` lets it through. A `deny` for a user has no such gap |
 | 6 | A destination that is open to any user with any process may not have `ports: any` | That is an address without protection, which one gets by leaving it out |
-| 7 | `proto` is `tcp`, and nothing else for now | UDP can come later without another change of the format. Then `any` and `any` is what [udp.md](udp.md) calls `everyone` |
+| 7 | `proto` is `tcp`, and nothing else for now | UDP comes later, in [udp.md](udp.md), without another change of the format |
 
 ## 3. Rules
 

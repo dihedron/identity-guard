@@ -28,7 +28,7 @@ Not released yet: 0.1.0 comes when everything in the [roadmap](.specs/roadmap.md
 
 Known limits:
 
-- Grants are for TCP only. Everything else to a protected address is refused, and that includes DNS: Google Cloud and Oracle Cloud have their DNS server at the address of the metadata service, so enforcing the policy there cuts it off. UDP is on the roadmap.
+- Grants are for TCP only. Everything else to a protected address is refused, and that includes DNS and time (NTP): Google Cloud and Oracle Cloud have them at the address of the metadata service, so enforcing the policy there cuts them off. UDP is on the [roadmap](.specs/roadmap.md).
 - The policy is in force while the service runs: not before it starts, and not after it stops or fails.
 - It does not hold back an administrator of the machine, and it is not a firewall. The manual says what it does not cover.
 

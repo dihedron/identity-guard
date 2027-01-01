@@ -6,8 +6,8 @@
 mode: observe
 
 # All that is protected. Look up the addresses of your cloud in the manual: there may
-# be one of IPv6, too. On some clouds the same address answers DNS, which needs UDP
-# and gets refused.
+# be one of IPv6, too. On some clouds the same address has DNS and time, which need
+# UDP and get refused.
 destinations:
   metadata:
     addresses: ["169.254.169.254"]

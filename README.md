@@ -28,7 +28,7 @@ Known limits:
 - Refusals are not reported. The program that is refused gets the error, and the log says nothing.
 - It does not hold back an administrator of the machine, and it is not a firewall. The manual says what it does not cover.
 
-[What to build next](.specs/improvements.md) is a proposal.
+The [roadmap](.specs/roadmap.md) says what comes next.
 
 ## Install
 

@@ -12,4 +12,4 @@
 | [systems.md](systems.md) | Built: stage 4, more systems and an easier setup |
 | [write-protection.md](write-protection.md) | Built: stage 4c, programs that nobody can write, and Enterprise Linux 8 |
 | [packaged-sums.md](packaged-sums.md) | Built: stage 4d, programs that a package updates |
-| [acceptance.md](acceptance.md) | Approved: stage 5, the test in a real OpenStack and the release |
+| [acceptance.md](acceptance.md) | Done: stage 5, the test in a real OpenStack and the release |

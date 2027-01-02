@@ -1,6 +1,6 @@
 # Roadmap
 
-- **Status:** Approved, 2027-01-01. Everything in the stages goes into one release, 0.1.0. Each stage gets a specification of its own, which is approved before it is built
+- **Status:** Done: 0.1.0 is released, 2027-01-02. Everything in the stages goes into one release, 0.1.0. Each stage gets a specification of its own, which is approved before it is built
 - **Related specs:** [identity-guard.md](identity-guard.md), [visibility.md](visibility.md), [destinations.md](destinations.md), [policies.md](policies.md), [persistence.md](persistence.md), [systems.md](systems.md), [udp.md](udp.md)
 
 | Stage | Goal | What is in it |

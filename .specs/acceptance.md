@@ -50,9 +50,9 @@ On 2027-01-01 all nine checks passed on the five systems, the fifth on AlmaLinux
 
 On 2027-01-02 the checks were repeated with the program of the release, which refuses writes and takes sums from packages, and with Rocky Linux 8 as a sixth system.
 
-- **All functional checks passed** on Debian 13, Ubuntu 24.04, Rocky Linux 8 and AlmaLinux 9. On Rocky Linux 8 a new machine from an image with a configuration drive passed too.
-- **The plugin of SPIRE Agent from a package** (`package.sh`) passed on Debian 13: it was updated while the agent ran, by a package that knows identity-guard and by one that does not.
-- **Not repeated when 0.1.0 was tagged:** the functional checks on Rocky Linux 10 and Ubuntu 26.04, and the other images. The services of the DevStack gave errors, as too much ran on one disk at once. They had passed the day before with `3e7dd22`, except for the image without a drive on Rocky Linux 8, which is new. All suites of `make lab` had passed with the program of the release on all six systems.
+- **All functional checks passed** on Debian 13, Ubuntu 24.04, Rocky Linux 8 and 10, and AlmaLinux 9. New machines from an image passed on AlmaLinux 9 with a configuration drive and without, and on Rocky Linux 8 with one.
+- **The plugin of SPIRE Agent from a package** (`package.sh`) passed on Debian 13 and Rocky Linux 10: it was updated while the agent ran, by a package that knows identity-guard and by one that does not.
+- **Not repeated when 0.1.0 was tagged:** Ubuntu 26.04, and the image without a drive on Rocky Linux 8. The disk of the DevStack was full, with the copies that Nova keeps of deleted images. Ubuntu 26.04 had passed everything the day before with `3e7dd22`, and was one of the guests of the night. The image on Rocky Linux 8 is new here. All suites of `make lab` had passed with the program of the release on all six systems.
 - **Two suites of `make lab` failed in a later run** on the same busy disk, `package` on Debian 13 and `updates` on Rocky Linux 8. In a repetition `dpkg` stood still for up to 132 seconds before any script of the package ran, and the suites have a limit of 300 seconds. The suite `package` then passed 18 times out of 18.
 
 ## 4. The night

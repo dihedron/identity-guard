@@ -16,9 +16,11 @@ users:
 processes:
   openstack-plugin: {src: bin/openstack-agent-plugin}
   probe: {src: bin/client}
+  idle: {src: bin/client} # never runs: writing to a program that runs is refused by the kernel itself
   packaged: {path: /usr/bin/ig-probe, sha256: packaged}
 policies:
   - {process: openstack-plugin, user: spire, destination: metadata, action: allow}
   - {process: probe, user: spire, destination: metadata, action: allow}
   - {process: probe, user: spire, destination: echo, action: allow}
+  - {process: idle, user: spire, destination: echo, action: allow}
   - {process: packaged, user: spire, destination: echo, action: allow}

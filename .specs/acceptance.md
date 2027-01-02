@@ -67,6 +67,19 @@ The cost for other traffic is measured before and after, not during the load: th
 
 A failure of the product stops the night. It is fixed and the night is repeated in full. A failure of the lab is repaired, and the time lost is added.
 
+### What came out
+
+On 2027-01-02 the guard made no mistake, but one thing was not tested, so this is not yet the night that the section asks for. Product: commit `fb40ecf`.
+
+- **Two parts.** The faults ran from 00:57 to 07:16 and from 07:21 to 09:51, about 8 hours and 50 minutes. In the five minutes between them the load went on without faults: the daily update of Ubuntu held the lock of `dpkg`, and the package could not be installed. That update is switched off on the guests now.
+- **Result.** 791 faults: 257 on Rocky Linux 8, 262 on Ubuntu 26.04, 272 on Debian 13. The programs without a policy asked about 35 million times and never got through. About 5.2 million attempts to write to an allowed program were refused. The allowed programs of the test were never refused. Neither the memory of the service nor its tables grew.
+- **Cost for other traffic** (median of a connection or an exchange, measured after the load, with and without the guard): TCP 104.8 and 99.4 µs on Rocky Linux 8, 116.8 and 105.4 on Ubuntu, 93.4 and 91.1 on Debian; UDP 25.4 and 21.2, 24.4 and 21.6, 27.8 and 25.2.
+- **Not tested: the plugin of SPIRE Agent as an allowed program.** The agent ran copies of the plugin at other paths than the one of the policy. The guard refused them all night, as it has to. The judge did not look at the agent, and said that all was well. Now the agent runs the plugin of the policy and proves who it is every ten minutes, and the judge fails if it is refused or never gets an identity.
+- **One silence, explained.** In the pause the update of `systemd` on Ubuntu restarted the program that tries to write, twice within 20 seconds. It writes a line each minute, so one line is missing.
+- **Earlier tries of the same night** stopped because of the lab: a script removed its own route at its second run; Nova did not answer while the disk of the host was busy; a program was started some milliseconds before its new sum was in force over UDP; wrong answers of an earlier try were counted again.
+
+After the correction a run of 45 minutes, with the pauses between the faults six times shorter, passed on the same guests: 268 faults, no wrong answer, and SPIRE Agent got its identity 49 times and was never refused.
+
 ## 5. Threat model
 
 | What can go wrong | What is done |

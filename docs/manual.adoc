@@ -34,6 +34,8 @@ Copyright © 2027 Andrea Funtò. identity-guard is under the AGPL-3.0. Its part 
 * The programs that get access on ext4 or XFS. Other file systems, such as btrfs or one on the network, do not tell files apart in the way that a policy needs, or were not tried, and are refused at the start.
 * Users in `/etc/passwd`. Those of a directory service are not found.
 
+It was tried on Debian 13, Ubuntu 24.04 and 26.04, Rocky Linux 8 and 10, and AlmaLinux 9, all on x86-64, and against the metadata service of an OpenStack. On arm64 a part of the tests ran, on an emulated Debian 13.
+
 [source,bash]
 ----
 uname -r
@@ -366,7 +368,7 @@ IMPORTANT: After an update of an allowed program its sum is another one, and the
 
 === At the first start of a machine
 
-`cloud-init` asks the metadata service at the first start of a machine. It is a script in Python, and to allow its interpreter would be to allow every script of root. So do not. At later starts it uses what it kept, and asks nothing: this was tried on OpenStack with Debian 13, Ubuntu 24.04 and 26.04, AlmaLinux 9 and Rocky Linux 10.
+`cloud-init` asks the metadata service at the first start of a machine. It is a script in Python, and to allow its interpreter would be to allow every script of root. So do not. At later starts it uses what it kept, and asks nothing: this was tried on OpenStack with Debian 13, Ubuntu 24.04 and 26.04, Rocky Linux 8 and 10, and AlmaLinux 9.
 
 If you install identity-guard on a machine that runs already, also by `cloud-init` itself, there is nothing to do. If it is in the image, choose one of these:
 

@@ -44,7 +44,18 @@ There is no proxy: an allowed program talks to the real service. The decision is
 
 ## Status
 
-Not released yet: 0.1.0 comes when everything in the [roadmap](.specs/roadmap.md) is built and tested. `make lab` tries it on these systems:
+Version 0.1.0, the first release and a preview. Until 1.0.0 its configuration and its commands may change between releases.
+
+New in 0.1.0:
+
+- **Policies** in the kernel for single addresses, over IPv4 and IPv6, with TCP and UDP: which user gets through, with which program.
+- **They stay in force** when the service stops, fails or is upgraded, and are there at boot before the network is.
+- **The programs with a policy cannot be written** while the policies are in force, and the package of a program can bring its new checksum with an update.
+- **`mode: observe`**, which refuses nothing and logs what would be refused.
+- **Packages** for Linux, `.deb` and `.rpm`, for amd64 and arm64.
+
+It was tried on these systems, on virtual machines of their own (`make lab`) and as guests of an OpenStack:
+
 
 | System | Kernel | What to know |
 | --- | --- | --- |
@@ -57,6 +68,8 @@ Not released yet: 0.1.0 comes when everything in the [roadmap](.specs/roadmap.md
 
 On arm64 a part of the tests runs, on an emulated Debian 13 (`make lab-arm64`).
 
+In the OpenStack, the plugin of SPIRE Agent got the identity of the machine from the real metadata service, `cloud-init` worked without a policy, and everybody else was refused. For almost nine hours three guests ran under load while the service was killed, packages were upgraded and machines were restarted, 791 times in all: nobody without a policy got through. In that run the allowed programs were those of the test; the plugin of SPIRE was under the same faults for 45 minutes. [What was tried](.specs/acceptance.md) has the details.
+
 Known limits:
 
 - Policies are for TCP and UDP. Everything else to a protected address is refused, `ping` too. Google Cloud and Oracle Cloud have their DNS and their time at the address of the metadata service: the manual has the lines that keep them open. This was not tried on these clouds.
@@ -66,12 +79,17 @@ Known limits:
 
 It needs Linux 6.1 or later, or Enterprise Linux 8 or 9, with `bpf` among the active security modules (`cat /sys/kernel/security/lsm`; Ubuntu 24.04 needs a boot parameter for it, which the manual has). The programs that get access have to be on ext4 or XFS.
 
-Until the first release, build the packages from the source. You need Go, goreleaser and golangci-lint:
+Download the package for your system, `checksums.txt` and `checksums.txt.asc` from the [releases](https://github.com/dihedron/identity-guard/releases), check them, and install:
 
 ```bash
-make snapshot
-sudo apt install ./dist/identity-guard_*_linux_amd64.deb
+curl -fsSLO https://raw.githubusercontent.com/dihedron/identity-guard/main/packaging/signing-key.asc
+gpg --import signing-key.asc
+gpg --verify checksums.txt.asc checksums.txt
+sha256sum --check --ignore-missing checksums.txt
+sudo apt install ./identity-guard_0.1.0_linux_amd64.deb      # or: sudo dnf install ./identity-guard_0.1.0_linux_amd64.rpm
 ```
+
+`make snapshot` builds the packages from the source, into `dist/`. It needs Go, goreleaser and golangci-lint.
 
 ## Use
 

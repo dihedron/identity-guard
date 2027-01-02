@@ -1,0 +1,14 @@
+# The policies of the acceptance. guard.sh puts the mode and the programs into it.
+mode: MODE
+destinations:
+  metadata:
+    - {proto: tcp, address: 169.254.169.254, ports: [80]}
+    - {proto: tcp, address: "fe80::a9fe:a9fe", ports: [80]}
+users:
+  spire: {name: spire}
+processes:
+  openstack-plugin: {src: bin/openstack-agent-plugin}
+  probe: {src: bin/client}
+policies:
+  - {process: openstack-plugin, user: spire, destination: metadata, action: allow}
+  - {process: probe, user: spire, destination: metadata, action: allow}

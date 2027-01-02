@@ -1,0 +1,11 @@
+# The plugin of SPIRE Agent comes from its package, and its sum too. For package.sh.
+mode: MODE
+destinations:
+  metadata:
+    - {proto: tcp, address: 169.254.169.254, ports: [80]}
+users:
+  spire: {name: spire}
+processes:
+  openstack-plugin: {path: /usr/bin/openstack-agent-plugin, sha256: packaged}
+policies:
+  - {process: openstack-plugin, user: spire, destination: metadata, action: allow}

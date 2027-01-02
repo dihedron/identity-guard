@@ -3,7 +3,7 @@
 ## Build, Test, and Lint Commands
 * **Run Tests:** `go test -v ./...` (with coverage, as CI: `make test`)
 * **Run Specific Test:** `go test -v ./internal/config -run TestInvalidConfig`
-* **The policy in the kernel:** `make bpf` compiles `bpf/guard.bpf.c` in a container with a pinned clang, into `internal/guard/guard.bpf.o`, which the program embeds. Commit both together: CI compiles it again and compares the bytes (`make check-bpf`)
+* **The policy in the kernel:** `make bpf` compiles `bpf/guard.bpf.c`, and `bpf/programs.bpf.c` that lists what the kernel has, in a container with a pinned clang, into `internal/guard/*.bpf.o`, which the program embeds. Commit both together: CI compiles it again and compares the bytes (`make check-bpf`)
 * **Lab:** `make lab` runs the policy for real, on a virtual machine that it makes and deletes (`test/lab`, needs LXD). Run it after any change in `bpf/`, `internal/guard` or `internal/identity`. **Never run `service start` or the scripts of `test/lab` on a machine that somebody uses:** they change what the kernel allows
 * **Manual:** `make docs` builds the PDF into `build/docs`
 * **Lint:**** `make lint` (gofmt, go vet, golangci-lint with gosec); every build runs it first
@@ -52,7 +52,7 @@
 * `pkg/metadata` - The build metadata injected at link time.
 * `docs` - The manual.
 * `assets/logo` - The logo. `draw.py` draws all its files, and `docs/images/logo.png` for the manual: change it there, and not the files.
-* `test/lab` - The lab: `lab.sh` makes the machines, `inside.sh` runs on them, `system.sh` has what differs between the systems, `arm64.sh` emulates a machine, and `policies.sh` (who reaches what, over TCP and UDP), `names.sh` (a DNS server at a protected address), `io-uring.sh`, `visibility.sh`, `persistence.sh`, `writes.sh` (nobody writes to an allowed program), `updates.sh` (a package updates an allowed program, with the packages of `probe-package.sh`) and `package.sh` are the suites.
+* `test/lab` - The lab: `lab.sh` makes the machines, `inside.sh` runs on them, `system.sh` has what differs between the systems, `arm64.sh` emulates a machine, and `policies.sh` (who reaches what, over TCP and UDP), `names.sh` (a DNS server at a protected address), `io-uring.sh`, `visibility.sh`, `persistence.sh`, `writes.sh` (nobody writes to an allowed program), `updates.sh` (a package updates an allowed program, with the packages of `probe-package.sh`) and `package.sh` are the suites. `openstack/` has the acceptance in a cloud: guests of a DevStack, with SPIRE (its `README.md`).
 * `.specs/` - Specifications.
 * `packaging/` - The unit, the example of the configuration, the script that makes the signing key, and its public half.
 * `*.mk` - The build: `go.mk`, `help.mk` and `release.mk` are identical in sidera, raphael, veho and ligo (keep them in sync with those copies); `Makefile` and `custom.mk` hold this project's settings and targets. Run `make help`.

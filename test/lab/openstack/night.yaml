@@ -1,0 +1,25 @@
+# The policies of the night: the metadata service, and addresses of the guest itself,
+# where listen.py answers over TCP and UDP.
+mode: MODE
+destinations:
+  metadata:
+    - {proto: tcp, address: 169.254.169.254, ports: [80]}
+    - {proto: tcp, address: "fe80::a9fe:a9fe", ports: [80]}
+  echo:
+    - {proto: tcp, address: 127.0.0.2, ports: [18080], local: true}
+    - {proto: udp, address: 127.0.0.2, ports: [18080], local: true}
+    - {proto: tcp, address: "fd00:6967:79::2", ports: [18080], local: true}
+    - {proto: udp, address: "fd00:6967:79::2", ports: [18080], local: true}
+users:
+  spire: {name: spire}
+processes:
+  openstack-plugin: {src: bin/openstack-agent-plugin}
+  probe: {src: bin/client}
+  idle: {src: bin/client} # never runs: writing to a program that runs is refused by the kernel itself
+  packaged: {path: /usr/bin/ig-probe, sha256: packaged}
+policies:
+  - {process: openstack-plugin, user: spire, destination: metadata, action: allow}
+  - {process: probe, user: spire, destination: metadata, action: allow}
+  - {process: probe, user: spire, destination: echo, action: allow}
+  - {process: idle, user: spire, destination: echo, action: allow}
+  - {process: packaged, user: spire, destination: echo, action: allow}

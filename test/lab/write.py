@@ -2,6 +2,7 @@
 
 write.py PATH          prints "WAY written" or "WAY ERROR" for each
 write.py PATH on       tries until SIGTERM, and fails as soon as one works
+write.py PATH watch    tries ten times a second, and prints a line a minute as the client does
 write.py PATH hold     opens it for writing, and holds it until SIGTERM
 write.py cost PATH     the nanoseconds to open the file for reading and for writing
 """
@@ -77,6 +78,18 @@ if sys.argv[1] == "cost":
 elif len(sys.argv) == 2:
     for name in WAYS:
         print(name, attempt(name, sys.argv[1]))
+elif sys.argv[2] == "watch":
+    while True:
+        refused, end = 0, time.time() + 60
+        while time.time() < end:
+            for name in WAYS:
+                result = attempt(name, sys.argv[1])
+                if result == "EPERM":
+                    refused += 1
+                else:
+                    print("WRONG", int(time.time()), name, result, flush=True)
+            time.sleep(0.1)
+        print(int(time.time()), "writing", 0, refused, 0, flush=True)
 elif sys.argv[2] == "hold":
     held = os.open(sys.argv[1], os.O_WRONLY)
     print("held", flush=True)

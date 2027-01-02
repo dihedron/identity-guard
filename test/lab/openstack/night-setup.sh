@@ -29,6 +29,8 @@ run bash -ec 'work=/root/probe client=/usr/local/bin/unlisted package=x.deb
 	. /root/probe-package.sh
 	build 1 right knows; build 2 right knows; build 3 right none; build 4 right none
 	bring 3; systemctl daemon-reload'
+# the daily update of the system would hold the lock of dpkg when the night needs it
+run sh -c 'systemctl disable --now apt-daily.timer apt-daily-upgrade.timer 2>/dev/null' || true
 run /usr/local/bin/night-cost without-before
 configuration night-more more.yaml
 configuration night good.yaml

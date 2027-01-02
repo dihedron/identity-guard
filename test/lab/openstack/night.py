@@ -93,6 +93,13 @@ def judge(folder, guest, faults, begin):
         when = float(line.split()[0])
         if when >= begin and not any(k in ("broken", "kill") and b - 2 <= when <= e + 5 for k, b, e in mine):
             bad.append(f"in the log: {line[:200]}")
+    # SPIRE Agent, whose plugin has a policy: it is never refused, and it did get its identity
+    agent = [line for line in (folder / guest / "agent").read_text(errors="replace").splitlines() if float(line.split()[0]) >= begin]
+    refused = [line for line in agent if "not permitted" in line]
+    print(f"  {'SPIRE Agent':22} identities {len(agent) - len(refused)}, refused {len(refused)}")
+    bad += [f"SPIRE Agent was refused: {line[:200]}" for line in refused[:5]]
+    if len(agent) == len(refused):
+        bad.append("SPIRE Agent never got an identity")
     cost = collections.defaultdict(list)
     for line in (folder / guest / "cost").read_text().splitlines():
         name, proto, value = line.split()

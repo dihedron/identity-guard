@@ -18,7 +18,8 @@ fetch() {
 			if command -v dpkg >/dev/null; then apt-get remove -y -qq identity-guard; else rpm -e identity-guard; fi >/dev/null 2>&1
 			/usr/local/bin/night-cost without-after'
 	fi
-	on "$1" sh -c 'journalctl -u identity-guard -o short-unix --no-pager | grep -E "level=ERROR|panic|Failed|failed" >/var/log/night/errors; tar -C /var/log/night -cf - .' | tar -C "$log/$1" -xf -
+	on "$1" sh -c 'journalctl -u identity-guard -o short-unix --no-pager | grep -E "level=ERROR|panic|Failed|failed" >/var/log/night/errors
+		journalctl -u spire-agent -o short-unix --no-pager | grep -E "attestation was successful|not permitted" >/var/log/night/agent; tar -C /var/log/night -cf - .' | tar -C "$log/$1" -xf -
 }
 for guest in "$@"; do fetch "$guest"; done
 python3 "$here/night.py" "$log" "$@"

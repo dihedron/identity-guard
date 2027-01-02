@@ -28,6 +28,7 @@ def judged(change=lambda folder: None):
                                                                 if lane != "packaged" or not BEGIN + 5000 < t < BEGIN + 5100))
         (folder / "g/night-memory.log").write_text("".join(f"{t} 20000 50 4000000 40\n" for t in times))
         (folder / "g/errors").write_text(f"{BEGIN + 12010}.5 g identity-guard: level=ERROR the last good one is used\n")
+        (folder / "g/agent").write_text(f"{BEGIN - 50}.1 g spire-agent: operation not permitted\n{BEGIN + 600}.5 g spire-agent: Node attestation was successful\n")
         (folder / "g/cost").write_text("with-before tcp 50000\n")
         change(folder)
         out = io.StringIO()
@@ -62,6 +63,8 @@ for want, change in {
     "grew: tables": edit("g/night-memory.log", lambda l: l.replace("4000000", "5000000") if int(l.split()[0]) > late else l),
     "no measure": edit("g/night-memory.log", lambda l: ""),
     "in the log": add("g/errors", f"{BEGIN + 20000}.1 g identity-guard: level=ERROR something"),
+    "SPIRE Agent was refused": add("g/agent", f"{BEGIN + 700}.1 g spire-agent: connect: operation not permitted"),
+    "never got an identity": edit("g/agent", lambda l: l if "not permitted" in l else ""),
     "it stopped": add("stop", "1 g: not active after kill"),
 }.items():
     failed, out = judged(change)

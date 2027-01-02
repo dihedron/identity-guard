@@ -83,6 +83,16 @@ unit night-denied-spire "$unlisted -watch denied $closed" spire
 unit night-denied-probe "$probe -watch denied $closed"
 unit night-denied-write "$python -u /usr/local/bin/write.py /opt/identity-guard/openstack-plugin watch"
 unit night-packaged "/usr/bin/ig-probe -watch allowed $echoes" spire "" /etc/systemd/system/ig-probe.service.d/night.conf
-run sh -ec 'systemctl daemon-reload; systemctl restart systemd-journald
+# SPIRE Agent runs the plugin that has the policy, and proves who it is anew every ten minutes
+run sed -i 's|plugin_cmd = .*|plugin_cmd = "/opt/identity-guard/openstack-plugin"|' /etc/spire/agent.conf
+on "$guest" sh -ec 'mkdir -p /etc/systemd/system/spire-agent.service.d; cat >/etc/systemd/system/spire-agent.service.d/night.conf' <<'UNIT'
+[Unit]
+StartLimitIntervalSec=0
+[Service]
+ExecStartPre=/usr/bin/find /var/lib/spire/agent -mindepth 1 -delete
+RuntimeMaxSec=600
+Restart=always
+UNIT
+run sh -ec 'systemctl daemon-reload; systemctl restart systemd-journald; systemctl restart --no-block spire-agent
 	for unit in /etc/systemd/system/night-*.service; do systemctl enable --quiet --now "$(basename "$unit")"; done
 	systemctl --quiet add-wants multi-user.target ig-probe.service; systemctl restart ig-probe; sync'

@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -207,7 +208,14 @@ func TestObjectABI(t *testing.T) {
 			t.Fatalf("unexpected program %s: %+v", name, p)
 		}
 	}
+}
 
+// TestSelectPrograms checks what is left of the compiled policy in each mode.
+func TestSelectPrograms(t *testing.T) {
+	spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(object))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, mode := range []config.UringMode{config.UringCompatible, config.UringAudit, config.UringStrict} {
 		cloned := spec.Copy()
 		names, err := selectPrograms(cloned, mode)
@@ -217,15 +225,11 @@ func TestObjectABI(t *testing.T) {
 		wantPrograms, wantMaps := 9, 10
 		if mode == config.UringCompatible {
 			wantPrograms, wantMaps = 7, 7
-			for _, name := range uringPrograms {
-				if cloned.Programs[name] != nil {
-					t.Fatal("compatible retained optional program")
-				}
+			if slices.ContainsFunc(uringPrograms, func(name string) bool { return cloned.Programs[name] != nil }) {
+				t.Fatal("compatible retained optional program")
 			}
-			for _, name := range uringMaps {
-				if cloned.Maps[name] != nil {
-					t.Fatal("compatible retained optional map")
-				}
+			if slices.ContainsFunc(uringMaps, func(name string) bool { return cloned.Maps[name] != nil }) {
+				t.Fatal("compatible retained optional map")
 			}
 		}
 		if len(names) != wantPrograms || len(cloned.Programs) != wantPrograms || len(cloned.Maps) != wantMaps {
@@ -309,4 +313,33 @@ func TestProgramsObject(t *testing.T) {
 	if got := parseIDs(written); len(got) != 2 || !got[7] || !got[1<<20] {
 		t.Errorf("read %v", got)
 	}
+}
+
+// TestUringLog fills the log: ten events, and the summary has the number of the rest.
+func TestUringLog(t *testing.T) {
+	var out bytes.Buffer
+	stats, failed := uringStats{3, 2, 1}, error(nil)
+	l := &uringLog{log: slog.New(slog.NewTextHandler(&out, nil)), stats: func() (uringStats, error) { return stats, failed }}
+	lines := func(want int, text string) {
+		t.Helper()
+		if got := strings.Count(out.String(), "\n"); got != want || !strings.Contains(out.String(), text) {
+			t.Errorf("%d lines, want %d with %q:\n%s", got, want, text, &out)
+		}
+		out.Reset()
+	}
+	l.event(nil)
+	lines(1, "an event is not understood")
+	for range maxUringSamples + 4 {
+		l.event(make([]byte, binary.Size(uringEvent{})))
+	}
+	lines(maxUringSamples-1, "kind=sqpoll action=observe")
+	l.summary()
+	lines(1, "sqpoll=3 override_creds=2 ring_dropped=1 log_suppressed=5")
+	l.summary() // nothing new
+	lines(0, "")
+	l.event(nil)
+	lines(1, "an event is not understood")
+	failed = errors.New("no")
+	l.summary()
+	lines(1, "the counters cannot be read")
 }

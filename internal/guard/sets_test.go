@@ -52,21 +52,22 @@ func sets(t *testing.T, s *Sets) []string {
 	return all
 }
 
+func inForce(t *testing.T, s *Sets, want bool) {
+	t.Helper()
+	if got, err := s.InForce(); err != nil || got != want {
+		t.Errorf("in force: %v, %v", got, err)
+	}
+}
+
 func TestReplace(t *testing.T) {
 	s := open(t)
 	log := slog.New(slog.DiscardHandler)
 	all := len(basePrograms) + 1
-	inForce := func(want bool) {
-		t.Helper()
-		if got, err := s.InForce(); err != nil || got != want {
-			t.Errorf("in force: %v, %v", got, err)
-		}
-	}
-	inForce(false)
+	inForce(t, s, false)
 	if err := s.replace(log, pins(t, all, nil)); err != nil {
 		t.Fatal(err)
 	}
-	inForce(true)
+	inForce(t, s, true)
 	first := sets(t, s)
 
 	// wherever a change fails, the one before stays, and nothing of the new one
@@ -100,7 +101,7 @@ func TestReplace(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = pins(t, 3, nil)(left)
-	inForce(false)
+	inForce(t, s, false)
 	if err := s.replace(log, pins(t, all, nil)); err != nil || len(sets(t, s)) != 1 || sets(t, s)[0] == left {
 		t.Errorf("after a change that did not end: %v, %v", err, sets(t, s))
 	}

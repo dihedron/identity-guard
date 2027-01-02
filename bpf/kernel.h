@@ -80,7 +80,8 @@ struct mm_struct {
 };
 
 struct cred {
-    kuid_t uid, euid;
+    kuid_t uid;
+    kuid_t euid;
 };
 
 struct task_struct {

@@ -143,7 +143,7 @@ func (s State) Table(w io.Writer) error {
 			user = cmp.Or(userName(key.UID), "uid "+strconv.FormatUint(uint64(key.UID), 10))
 		}
 		if key.File != (identity.FileID{}) {
-			process = cmp.Or(s.paths[key.File], "not known")
+			process = cmp.Or(s.paths[key.File], notKnown)
 		}
 		rows = append(rows, []string{ip.String(), protocolName(key.Protocol), port, user, process, string(action)})
 	}

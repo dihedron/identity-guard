@@ -1,6 +1,6 @@
 # Stage 5: the test in a real OpenStack, and release 0.1.0
 
-- **Status:** Approved, 2027-01-01. Comes after UDP ([udp.md](udp.md))
+- **Status:** Done, 2027-01-02: 0.1.0 is released. Comes after UDP ([udp.md](udp.md))
 - **Related specs:** [roadmap.md](roadmap.md), [persistence.md](persistence.md), [systems.md](systems.md)
 
 ## 1. Goal
@@ -50,10 +50,10 @@ On 2027-01-01 all nine checks passed on the five systems, the fifth on AlmaLinux
 
 On 2027-01-02 the checks were repeated with the program of the release, which refuses writes and takes sums from packages, and with Rocky Linux 8 as a sixth system.
 
-- **All functional checks passed** on Debian 13, Ubuntu 24.04, Rocky Linux 8 and 10, and AlmaLinux 9. New machines from an image passed on AlmaLinux 9 with a configuration drive and without, and on Rocky Linux 8 with one.
+- **All functional checks passed** on all six systems. New machines from an image, with a configuration drive and without, passed on AlmaLinux 9, Ubuntu 26.04 and Rocky Linux 8. Those on Ubuntu 26.04, and the one without a drive on Rocky Linux 8, ended after 0.1.0 was tagged.
 - **The plugin of SPIRE Agent from a package** (`package.sh`) passed on Debian 13 and Rocky Linux 10: it was updated while the agent ran, by a package that knows identity-guard and by one that does not.
-- **Not repeated when 0.1.0 was tagged:** Ubuntu 26.04, and the image without a drive on Rocky Linux 8. The disk of the DevStack was full, with the copies that Nova keeps of deleted images. Ubuntu 26.04 had passed everything the day before with `3e7dd22`, and was one of the guests of the night. The image on Rocky Linux 8 is new here. All suites of `make lab` had passed with the program of the release on all six systems.
-- **Two suites of `make lab` failed in a later run** on the same busy disk, `package` on Debian 13 and `updates` on Rocky Linux 8. In a repetition `dpkg` stood still for up to 132 seconds before any script of the package ran, and the suites have a limit of 300 seconds. The suite `package` then passed 18 times out of 18.
+- **The lab got in the way.** Too much ran on one disk at once, and the disk of the DevStack filled up with the copies that Nova keeps of deleted images. Two suites of `make lab` failed then, `package` on Debian 13 and `updates` on Rocky Linux 8: `dpkg` stood still for up to 132 seconds before any script of the package ran, and a suite has 300 seconds. On a quiet disk both passed.
+- **The published packages** were checked with the public key. The module `identity-guard` 0.22.0 of sidera's library installed them on all six systems, and the DevStack was put back as it was.
 
 ## 4. The night
 

@@ -11,8 +11,8 @@ work="$PWD/build/arm64"
 mkdir -p "$work" build/lab
 
 # the image, if the one from last time is not the latest
-curl -fsSL "$base/SHA512SUMS" | grep " $image\$" >"$work/sum"
-(cd "$work" && sha512sum -c --quiet sum 2>/dev/null) || { curl -fsSL -o "$work/$image" "$base/$image"; (cd "$work" && sha512sum -c --quiet sum); }
+curl --proto '=https' -fsSL "$base/SHA512SUMS" | grep " $image\$" >"$work/sum"
+(cd "$work" && sha512sum -c --quiet sum 2>/dev/null) || { curl --proto '=https' -fsSL -o "$work/$image" "$base/$image"; (cd "$work" && sha512sum -c --quiet sum); }
 
 # the same scripts as on the other machines, with programs for arm64
 mkdir -p "$work/build"

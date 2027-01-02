@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -134,73 +135,85 @@ func (g *Guard) readUringStats() (uringStats, error) {
 	return stats, nil
 }
 
-// watchUring reports the events of io_uring until ctx is canceled: bounded samples
-// plus cumulative kernel counts, so noisy workloads cannot flood the log. It is for
-// the modes audit and strict: in the mode compatible the maps are not there.
-func (g *Guard) watchUring(ctx context.Context) {
-	const (
-		interval   = 5 * time.Second
-		maxSamples = 10
-	)
-	reader := g.uringReader
-	var previous uringStats
-	var printed, suppressed uint64
-	nextReport := time.Now().Add(interval)
-	report := func() {
-		stats, err := g.readUringStats()
-		if err != nil {
-			g.log.Error("io_uring: the counters cannot be read", "mode", g.mode, "error", err)
-		} else if stats != previous || suppressed != 0 {
-			g.log.Info("io_uring summary", "mode", g.mode, "sqpoll", stats[uringSQPoll], "override_creds", stats[uringOverride],
-				"ring_dropped", stats[uringDropped], "log_suppressed", suppressed)
-			previous = stats
-		}
-		printed, suppressed = 0, 0
+// maxUringSamples is how many events the log takes between two summaries.
+const maxUringSamples = 10
+
+// uringLog brings the events of io_uring into the log: bounded samples plus
+// cumulative kernel counts, so that noisy workloads cannot flood it.
+type uringLog struct {
+	log                 *slog.Logger // with the mode
+	stats               func() (uringStats, error)
+	previous            uringStats // at the last summary
+	printed, suppressed uint64     // events since the last summary
+}
+
+// room says whether the log takes one more event, and counts it either way.
+func (l *uringLog) room() bool {
+	if l.printed >= maxUringSamples {
+		l.suppressed++
+		return false
 	}
-	defer report()
+	l.printed++
+	return true
+}
+
+// event writes the line for an event. One that is malformed is a diagnostic, not an
+// authorization decision.
+func (l *uringLog) event(sample []byte) {
+	if !l.room() {
+		return
+	}
+	event, err := decodeUringEvent(sample)
+	if err != nil {
+		l.log.Warn("io_uring: an event is not understood", "error", err)
+		return
+	}
+	l.log.Info("io_uring event", event.attrs()...)
+}
+
+// summary writes the counters, if there is anything new.
+func (l *uringLog) summary() {
+	stats, err := l.stats()
+	if err != nil {
+		l.log.Error("io_uring: the counters cannot be read", "error", err)
+	} else if stats != l.previous || l.suppressed != 0 {
+		l.log.Info("io_uring summary", "sqpoll", stats[uringSQPoll], "override_creds", stats[uringOverride],
+			"ring_dropped", stats[uringDropped], "log_suppressed", l.suppressed)
+		l.previous = stats
+	}
+	l.printed, l.suppressed = 0, 0
+}
+
+// watchUring reports the events of io_uring until ctx is canceled. It is for the
+// modes audit and strict: in the mode compatible the maps are not there.
+func (g *Guard) watchUring(ctx context.Context) {
+	const interval = 5 * time.Second
+	l := &uringLog{log: g.log.With("mode", g.mode), stats: g.readUringStats}
+	defer l.summary()
+	reader := g.uringReader
+	nextSummary := time.Now().Add(interval)
 	var record ringbuf.Record
 	for ctx.Err() == nil {
-		if !time.Now().Before(nextReport) {
-			report()
-			nextReport = time.Now().Add(interval)
+		if !time.Now().Before(nextSummary) {
+			l.summary()
+			nextSummary = time.Now().Add(interval)
 		}
 		if reader == nil {
 			// A diagnostic reader error must not detach the socket guard or
 			// relax strict mode. Keep reporting kernel counters.
-			timer := time.NewTimer(time.Second)
 			select {
 			case <-ctx.Done():
-				timer.Stop()
-			case <-timer.C:
+			case <-time.After(time.Second):
 			}
 			continue
 		}
 		reader.SetDeadline(time.Now().Add(time.Second))
-		err := reader.ReadInto(&record)
-		if errors.Is(err, os.ErrDeadlineExceeded) {
-			continue
-		}
-		if err != nil {
-			g.log.Error("io_uring: no more single events, only the counters; the policy stays in force", "mode", g.mode, "error", err)
+		switch err := reader.ReadInto(&record); {
+		case err == nil:
+			l.event(record.RawSample)
+		case !errors.Is(err, os.ErrDeadlineExceeded):
+			l.log.Error("io_uring: no more single events, only the counters; the policy stays in force", "error", err)
 			reader = nil
-			continue
-		}
-		event, err := decodeUringEvent(record.RawSample)
-		if err != nil {
-			// Malformed events are diagnostics, not authorization decisions.
-			if printed < maxSamples {
-				g.log.Warn("io_uring: an event is not understood", "error", err)
-				printed++
-			} else {
-				suppressed++
-			}
-			continue
-		}
-		if printed < maxSamples {
-			g.log.Info("io_uring event", append([]any{"mode", g.mode}, event.attrs()...)...)
-			printed++
-		} else {
-			suppressed++
 		}
 	}
 }

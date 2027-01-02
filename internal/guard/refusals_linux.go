@@ -34,13 +34,16 @@ const (
 	maxLinesOfOne = 10
 )
 
+// notKnown is for what the kernel could not read, or has no name.
+const notKnown = "not known"
+
 // reasons are the words for enum reason in C.
 var reasons = map[uint32]string{
 	1:           "no policy",
 	2:           "port",
 	3:           "protocol",
 	4:           "real and effective user differ",
-	5:           "not known",
+	5:           notKnown,
 	6:           "denied",
 	reasonWrite: "write",
 }
@@ -214,11 +217,11 @@ func (r *reporter) target(k refusalKey) string {
 	if k.Reason == reasonWrite {
 		var id identity.FileID
 		_, _ = binary.Decode(k.IP[:], binary.NativeEndian, &id) // it has this size
-		return cmp.Or(r.source.Path(id), "not known")
+		return cmp.Or(r.source.Path(id), notKnown)
 	}
 	ip := netip.AddrFrom16(k.IP).Unmap()
 	if ip.IsUnspecified() {
-		return "not known"
+		return notKnown
 	}
 	return netip.AddrPortFrom(ip, uint16(k.Port)).String() //nolint:gosec // the kernel has 16 bits
 }
@@ -257,7 +260,7 @@ func whoever(k refusalKey, r refusal) string {
 	}
 	name, _, _ := strings.Cut(string(r.Name[:]), "\x00")
 	if name == "" {
-		return "not known"
+		return notKnown
 	}
 	return name
 }

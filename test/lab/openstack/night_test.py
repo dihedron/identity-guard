@@ -68,5 +68,6 @@ for want, change in {
     "it stopped": add("stop", "1 g: not active after kill"),
 }.items():
     failed, out = judged(change)
-    assert failed and want in out, (want, out)
+    assert failed, want
+    assert want in out, (want, out)
 print("the judge finds what it has to find")

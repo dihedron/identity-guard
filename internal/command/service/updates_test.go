@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -20,13 +21,7 @@ func TestFollow(t *testing.T) {
 		sum  string
 		good bool
 	}
-	wait := func(n int, s step) []step {
-		var steps []step
-		for range n {
-			steps = append(steps, s)
-		}
-		return steps
-	}
+	wait := func(n int, s step) []step { return slices.Repeat([]step{s}, n) }
 	for name, c := range map[string]struct {
 		steps []step // the last one stays
 		ends  int    // the second in which it has the new sums; 0 is never

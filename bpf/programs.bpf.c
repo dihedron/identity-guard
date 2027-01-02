@@ -11,7 +11,7 @@ char LICENSE[] SEC("license") = "GPL";
 SEC("iter/bpf_prog")
 int programs(struct bpf_iter__bpf_prog *ctx)
 {
-    struct bpf_prog *prog = ctx->prog;
+    const struct bpf_prog *prog = ctx->prog;
     if (!prog)
         return 0;
     __u32 id = prog->aux->id;

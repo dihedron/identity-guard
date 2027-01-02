@@ -110,23 +110,42 @@ func answer(f *os.File) error {
 	return nil
 }
 
+// sockaddr is the family and the address for the system calls.
+func sockaddr(ep netip.AddrPort) (int, unix.Sockaddr, error) {
+	if ep.Addr().Is4() {
+		return unix.AF_INET, &unix.SockaddrInet4{Port: int(ep.Port()), Addr: ep.Addr().As4()}, nil
+	}
+	to := &unix.SockaddrInet6{Port: int(ep.Port()), Addr: ep.Addr().As16()}
+	if zone := ep.Addr().Zone(); zone != "" {
+		link, err := net.InterfaceByName(zone)
+		if err != nil {
+			return 0, nil, err
+		}
+		to.ZoneId = uint32(link.Index) //nolint:gosec // the kernel has 32 bits
+	}
+	return unix.AF_INET6, to, nil
+}
+
+// connected waits until a connection that has begun is there.
+func connected(fd int) error {
+	if err := ready(fd, unix.POLLOUT); err != nil {
+		return err
+	}
+	e, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ERROR)
+	if err != nil {
+		return err
+	}
+	if e != 0 {
+		return unix.Errno(e)
+	}
+	return nil
+}
+
 // dial connects. Over UDP it also says hello, without a connection if proto is datagram.
 func dial(ep netip.AddrPort, proto string, fastOpen bool) (_ *os.File, retErr error) {
-	family := unix.AF_INET
-	var sa unix.Sockaddr
-	if ep.Addr().Is4() {
-		sa = &unix.SockaddrInet4{Port: int(ep.Port()), Addr: ep.Addr().As4()}
-	} else {
-		family = unix.AF_INET6
-		to := &unix.SockaddrInet6{Port: int(ep.Port()), Addr: ep.Addr().As16()}
-		if zone := ep.Addr().Zone(); zone != "" {
-			link, err := net.InterfaceByName(zone)
-			if err != nil {
-				return nil, err
-			}
-			to.ZoneId = uint32(link.Index) //nolint:gosec // the kernel has 32 bits
-		}
-		sa = to
+	family, sa, err := sockaddr(ep)
+	if err != nil {
+		return nil, err
 	}
 	kind, number := unix.SOCK_STREAM, unix.IPPROTO_TCP
 	if proto != "tcp" {
@@ -157,20 +176,11 @@ func dial(ep netip.AddrPort, proto string, fastOpen bool) (_ *os.File, retErr er
 	} else {
 		err = unix.Connect(fd, sa)
 	}
-	if err != nil && !errors.Is(err, unix.EINPROGRESS) {
-		return nil, err
+	if errors.Is(err, unix.EINPROGRESS) {
+		err = connected(fd)
 	}
 	if err != nil {
-		if err := ready(fd, unix.POLLOUT); err != nil {
-			return nil, err
-		}
-		e, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ERROR)
-		if err != nil {
-			return nil, err
-		}
-		if e != 0 {
-			return nil, unix.Errno(e)
-		}
+		return nil, err
 	}
 	peer, err := unix.Getpeername(fd)
 	if err != nil {
@@ -452,6 +462,42 @@ func consume(via string, deny bool) error {
 	return exerciseIO(fds[0], false)
 }
 
+// trial is a socket on which every call is allowed, or every one is refused.
+type trial struct {
+	fd   int
+	deny bool
+}
+
+// check says whether a call that should move one byte ended as it has to.
+func (t trial) check(name string, n int64, err error) error {
+	if t.deny {
+		if !errors.Is(err, unix.EPERM) {
+			return fmt.Errorf("%s: expected EPERM, got n=%d err=%v", name, n, err)
+		}
+		return nil
+	}
+	if err != nil || n != 1 {
+		return fmt.Errorf("%s: expected one byte, got n=%d err=%v", name, n, err)
+	}
+	return nil
+}
+
+// echo reads from fd the byte that was sent before. If all is refused, none was.
+func (t trial) echo(name string, fd int, want byte) error {
+	if t.deny {
+		return nil
+	}
+	b := make([]byte, 1)
+	n, err := unix.Read(fd, b)
+	if err := t.check(name+" echo", int64(n), err); err != nil {
+		return err
+	}
+	if b[0] != want {
+		return fmt.Errorf("wrong %s echo", name)
+	}
+	return nil
+}
+
 func exerciseIO(fd int, deny bool) error {
 	// The echo listener sends a greeting so read and recvmsg are tested even
 	// when unauthorized writes cannot cause a response.
@@ -461,58 +507,52 @@ func exerciseIO(fd int, deny bool) error {
 	if err := unix.SetNonblock(fd, false); err != nil {
 		return err
 	}
-	t := unix.Timeval{Sec: 3}
+	wait := unix.Timeval{Sec: 3}
 	for _, opt := range []int{unix.SO_RCVTIMEO, unix.SO_SNDTIMEO} {
-		if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, opt, &t); err != nil {
+		if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, opt, &wait); err != nil {
 			return err
 		}
 	}
 
-	check := func(name string, n int64, err error) error {
-		if deny {
-			if !errors.Is(err, unix.EPERM) {
-				return fmt.Errorf("%s: expected EPERM, got n=%d err=%v", name, n, err)
-			}
-			return nil
-		}
-		if err != nil || n != 1 {
-			return fmt.Errorf("%s: expected one byte, got n=%d err=%v", name, n, err)
-		}
-		return nil
-	}
+	t := trial{fd: fd, deny: deny}
 	b := make([]byte, 1)
 	n, err := unix.Read(fd, b)
-	if err := check("read", int64(n), err); err != nil {
+	if err := t.check("read", int64(n), err); err != nil {
 		return err
 	}
 	if !deny && b[0] != 'g' {
 		return fmt.Errorf("missing greeting")
 	}
 	n, err = unix.Write(fd, []byte("w"))
-	if err := check("write", int64(n), err); err != nil {
+	if err := t.check("write", int64(n), err); err != nil {
 		return err
 	}
 	n, _, _, _, err = unix.Recvmsg(fd, b, nil, 0)
-	if err := check("recvmsg", int64(n), err); err != nil {
+	if err := t.check("recvmsg", int64(n), err); err != nil {
 		return err
 	}
 	if !deny && b[0] != 'w' {
 		return fmt.Errorf("wrong write echo")
 	}
 	n, err = unix.SendmsgN(fd, []byte("m"), nil, nil, 0)
-	if err := check("sendmsg", int64(n), err); err != nil {
+	if err := t.check("sendmsg", int64(n), err); err != nil {
 		return err
 	}
-	if !deny {
-		n, err = unix.Read(fd, b)
-		if err := check("sendmsg echo", int64(n), err); err != nil {
-			return err
-		}
-		if b[0] != 'm' {
-			return fmt.Errorf("wrong sendmsg echo")
-		}
+	if err := t.echo("sendmsg", fd, 'm'); err != nil {
+		return err
 	}
+	if err := t.sendfile(); err != nil {
+		return err
+	}
+	if err := t.splice(); err != nil {
+		return err
+	}
+	fmt.Printf("IO checked: uid=%s denied=%t\n", strconv.Itoa(os.Getuid()), deny)
+	return nil
+}
 
+// sendfile and splice reach the socket over the VFS.
+func (t trial) sendfile() error {
 	// Defense-in-depth: exercise VFS file_permission via sendfile and splice.
 	src, err := os.Open("/proc/self/exe")
 	if err != nil {
@@ -520,19 +560,14 @@ func exerciseIO(fd int, deny bool) error {
 	}
 	defer func() { _ = src.Close() }()
 	offset := int64(0)
-	n, err = unix.Sendfile(fd, int(src.Fd()), &offset, 1)
-	if err := check("sendfile", int64(n), err); err != nil {
+	n, err := unix.Sendfile(t.fd, int(src.Fd()), &offset, 1)
+	if err := t.check("sendfile", int64(n), err); err != nil {
 		return err
 	}
-	if !deny {
-		n, err = unix.Read(fd, b)
-		if err := check("sendfile echo", int64(n), err); err != nil {
-			return err
-		}
-		if b[0] != 0x7f {
-			return fmt.Errorf("wrong sendfile echo")
-		}
-	}
+	return t.echo("sendfile", t.fd, 0x7f)
+}
+
+func (t trial) splice() error {
 	pipe := make([]int, 2)
 	if err := unix.Pipe2(pipe, unix.O_CLOEXEC); err != nil {
 		return err
@@ -541,32 +576,22 @@ func exerciseIO(fd int, deny bool) error {
 	if _, err := unix.Write(pipe[1], []byte("s")); err != nil {
 		return err
 	}
-	k, err := unix.Splice(pipe[0], nil, fd, nil, 1, 0)
-	if err := check("splice to socket", k, err); err != nil {
+	k, err := unix.Splice(pipe[0], nil, t.fd, nil, 1, 0)
+	if err := t.check("splice to socket", k, err); err != nil {
 		return err
 	}
 	// The positive case has an echo; denial still has the unread greeting.
-	if err := ready(fd, unix.POLLIN); err != nil {
+	if err := ready(t.fd, unix.POLLIN); err != nil {
 		return err
 	}
-	k, err = unix.Splice(fd, nil, pipe[1], nil, 1, unix.SPLICE_F_NONBLOCK)
+	k, err = unix.Splice(t.fd, nil, pipe[1], nil, 1, unix.SPLICE_F_NONBLOCK)
 	// the kernel of Enterprise Linux 8 has no splice for UDP, and says so to who is allowed
-	if kind, _ := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_TYPE); !deny && kind == unix.SOCK_DGRAM && errors.Is(err, unix.EINVAL) {
-		fmt.Printf("IO checked, without splice from UDP: uid=%d\n", os.Getuid())
+	if kind, _ := unix.GetsockoptInt(t.fd, unix.SOL_SOCKET, unix.SO_TYPE); !t.deny && kind == unix.SOCK_DGRAM && errors.Is(err, unix.EINVAL) {
+		fmt.Printf("without splice from UDP: uid=%d\n", os.Getuid())
 		return nil
 	}
-	if err := check("splice from socket", k, err); err != nil {
+	if err := t.check("splice from socket", k, err); err != nil {
 		return err
 	}
-	if !deny {
-		n, err = unix.Read(pipe[0], b)
-		if err := check("splice echo", int64(n), err); err != nil {
-			return err
-		}
-		if b[0] != 's' {
-			return fmt.Errorf("wrong splice echo")
-		}
-	}
-	fmt.Printf("IO checked: uid=%s denied=%t\n", strconv.Itoa(os.Getuid()), deny)
-	return nil
+	return t.echo("splice", pipe[0], 's')
 }

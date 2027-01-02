@@ -163,7 +163,7 @@ func Parse(r io.Reader) (Config, error) {
 		return c, fmt.Errorf("decode YAML: %w", err)
 	}
 	var extra any
-	if err := d.Decode(&extra); err != io.EOF {
+	if d.Decode(&extra) != io.EOF {
 		return c, fmt.Errorf("expected exactly one YAML document")
 	}
 	if err := c.Validate(); err != nil {
@@ -258,15 +258,56 @@ func parseAddress(text string) (netip.Addr, error) {
 	return ip, nil
 }
 
+// check refuses a place that is wrong by itself, and returns its address.
+func (p Place) check() (netip.Addr, error) {
+	if p.Proto != "tcp" && p.Proto != "udp" {
+		return netip.Addr{}, fmt.Errorf("proto must be tcp or udp (got %q)", p.Proto)
+	}
+	ip, err := parseAddress(p.Address)
+	switch {
+	case err != nil:
+		return ip, err
+	case !p.Ports.Any && len(p.Ports.List) == 0:
+		return ip, fmt.Errorf("%s needs ports, or the word any", ip)
+	case slices.Contains(p.Ports.List, 0):
+		return ip, fmt.Errorf("0 is not a port; for all of them write ports: any")
+	}
+	return ip, nil
+}
+
+// endpoint is what a destination protects: a port of an address.
+type endpoint struct {
+	proto string
+	ip    netip.Addr
+	port  uint16 // 0 is any
+}
+
+// endpoints are those that are in a configuration so far.
+type endpoints struct {
+	ports map[endpoint]bool
+	used  map[endpoint]bool // with port 0: an address that has ports of this protocol
+}
+
+// add takes the ports of a place, and refuses those that are there.
+func (e endpoints) add(place Place, ip netip.Addr) error {
+	whole := endpoint{place.Proto, ip, 0}
+	if e.ports[whole] || e.used[whole] && place.Ports.Any {
+		return fmt.Errorf("%s is there twice, and once with any port of %s", ip, place.Proto)
+	}
+	for _, port := range place.Ports.orZero() {
+		one := endpoint{place.Proto, ip, port}
+		if e.ports[one] {
+			return fmt.Errorf("%s is there twice with %s port %d", ip, place.Proto, port)
+		}
+		e.ports[one] = true
+	}
+	e.used[whole] = true
+	return nil
+}
+
 // validateDestinations refuses addresses and ports that are wrong, or there twice.
 func (c Config) validateDestinations() error {
-	type endpoint struct {
-		proto string
-		ip    netip.Addr
-		port  uint16 // 0 is any
-	}
-	ports := map[endpoint]bool{}
-	used := map[endpoint]bool{} // with port 0: an address that has ports of this protocol
+	all := endpoints{ports: map[endpoint]bool{}, used: map[endpoint]bool{}}
 	for _, name := range slices.Sorted(maps.Keys(c.Destinations)) {
 		if err := checkName("destinations", name); err != nil {
 			return err
@@ -275,30 +316,13 @@ func (c Config) validateDestinations() error {
 			return fmt.Errorf("destination %q: it needs at least one address", name)
 		}
 		for _, place := range c.Destinations[name] {
-			if place.Proto != "tcp" && place.Proto != "udp" {
-				return fmt.Errorf("destination %q: proto must be tcp or udp (got %q)", name, place.Proto)
+			ip, err := place.check()
+			if err == nil {
+				err = all.add(place, ip)
 			}
-			ip, err := parseAddress(place.Address)
 			if err != nil {
 				return fmt.Errorf("destination %q: %w", name, err)
 			}
-			if !place.Ports.Any && len(place.Ports.List) == 0 {
-				return fmt.Errorf("destination %q: %s needs ports, or the word any", name, ip)
-			}
-			if slices.Contains(place.Ports.List, 0) {
-				return fmt.Errorf("destination %q: 0 is not a port; for all of them write ports: any", name)
-			}
-			whole := endpoint{place.Proto, ip, 0}
-			if ports[whole] || used[whole] && place.Ports.Any {
-				return fmt.Errorf("destination %q: %s is there twice, and once with any port of %s", name, ip, place.Proto)
-			}
-			for _, port := range place.Ports.orZero() {
-				if ports[endpoint{place.Proto, ip, port}] {
-					return fmt.Errorf("destination %q: %s is there twice with %s port %d", name, ip, place.Proto, port)
-				}
-				ports[endpoint{place.Proto, ip, port}] = true
-			}
-			used[whole] = true
 		}
 	}
 	if n := len(c.Addresses()); n > MaxAddresses {
@@ -323,25 +347,68 @@ func (p Policy) String() string {
 // covers says whether two names, of which one can be Any, have something in common.
 func covers(a, b string) bool { return a == b || a == Any || b == Any }
 
+// checkNames refuses a policy with an action or a name that is not known.
+func (c Config) checkNames(p Policy) error {
+	if p.Action != Allow && p.Action != Deny {
+		return fmt.Errorf("%s: action must be allow or deny", p)
+	}
+	if _, ok := c.Destinations[p.Destination]; !ok {
+		return fmt.Errorf("%s: unknown destination %q", p, p.Destination)
+	}
+	if _, ok := c.Users[p.User]; !ok && p.User != Any {
+		return fmt.Errorf("%s: unknown user %q", p, p.User)
+	}
+	if _, ok := c.Processes[p.Process]; !ok && p.Process != Any {
+		return fmt.Errorf("%s: unknown process %q", p, p.Process)
+	}
+	return nil
+}
+
+// checkOpen refuses a policy that leaves nothing of the protection of an address.
+func (c Config) checkOpen(p Policy) error {
+	if p.Process != Any || p.User != Any || p.Action != Allow {
+		return nil
+	}
+	for _, place := range c.Destinations[p.Destination] {
+		if place.Ports.Any {
+			return fmt.Errorf("%s: this leaves %s without protection over %s: take it out of the destinations", p, place.Address, place.Proto)
+		}
+	}
+	return nil
+}
+
+// checkCopies refuses a policy that denies a program what a copy of it may do.
+func (c Config) checkCopies(p Policy) error {
+	if p.Action != Deny || p.Process == Any {
+		return nil
+	}
+	for _, other := range c.Policies {
+		if other.Action == Allow && other.Process == Any && other.Destination == p.Destination && covers(other.User, p.User) {
+			return fmt.Errorf("%s: a copy of the program would get through, as another policy allows any process", p)
+		}
+	}
+	return nil
+}
+
+// checkUsed refuses a name that no policy has. Kind is what the names are for.
+func checkUsed[T any](kind string, names map[string]T, used map[string]bool) error {
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		if !used[name] {
+			return fmt.Errorf("%s %q has no policy", kind, name)
+		}
+	}
+	return nil
+}
+
 // validatePolicies refuses names that are not known, policies that come twice or
 // promise what they do not keep, and users and processes without one.
 func (c Config) validatePolicies() error {
 	count := 0
 	seen := map[Policy]bool{}
-	users, processes := map[string]bool{Any: true}, map[string]bool{Any: true}
+	users, processes := map[string]bool{}, map[string]bool{}
 	for _, p := range c.Policies {
-		if p.Action != Allow && p.Action != Deny {
-			return fmt.Errorf("%s: action must be allow or deny", p)
-		}
-		places, ok := c.Destinations[p.Destination]
-		if !ok {
-			return fmt.Errorf("%s: unknown destination %q", p, p.Destination)
-		}
-		if _, ok := c.Users[p.User]; !ok && p.User != Any {
-			return fmt.Errorf("%s: unknown user %q", p, p.User)
-		}
-		if _, ok := c.Processes[p.Process]; !ok && p.Process != Any {
-			return fmt.Errorf("%s: unknown process %q", p, p.Process)
+		if err := c.checkNames(p); err != nil {
+			return err
 		}
 		who := p
 		who.Action = ""
@@ -349,34 +416,17 @@ func (c Config) validatePolicies() error {
 			return fmt.Errorf("%s: there are two for the same process, user and destination", p)
 		}
 		seen[who], users[p.User], processes[p.Process] = true, true, true
-		for _, place := range places {
-			count += len(place.Ports.orZero())
-			if p.Process == Any && p.User == Any && p.Action == Allow && place.Ports.Any {
-				return fmt.Errorf("%s: this leaves %s without protection over %s: take it out of the destinations", p, place.Address, place.Proto)
-			}
+		if err := cmp.Or(c.checkOpen(p), c.checkCopies(p)); err != nil {
+			return err
 		}
-		if p.Action == Deny && p.Process != Any {
-			for _, other := range c.Policies {
-				if other.Action == Allow && other.Process == Any && other.Destination == p.Destination && covers(other.User, p.User) {
-					return fmt.Errorf("%s: a copy of the program would get through, as another policy allows any process", p)
-				}
-			}
+		for _, place := range c.Destinations[p.Destination] {
+			count += len(place.Ports.orZero())
 		}
 	}
 	if count > MaxPolicies {
 		return fmt.Errorf("%d policies, counted for each address and port: the most are %d", count, MaxPolicies)
 	}
-	for _, name := range slices.Sorted(maps.Keys(c.Users)) {
-		if !users[name] {
-			return fmt.Errorf("user %q has no policy", name)
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(c.Processes)) {
-		if !processes[name] {
-			return fmt.Errorf("process %q has no policy", name)
-		}
-	}
-	return nil
+	return cmp.Or(checkUsed("user", c.Users, users), checkUsed("process", c.Processes, processes))
 }
 
 // Addresses are all that is protected, in order.

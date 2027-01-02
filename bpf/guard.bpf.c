@@ -80,7 +80,8 @@ enum reason {
 struct refusal_key {
     __u64 ino;
     __u32 dev;
-    __u32 uid, euid;
+    __u32 uid;
+    __u32 euid;
     struct address ip; // zero if not known; for WRITE the file_id of what was written
     __u32 port;        // host byte order
     __u32 reason;
@@ -182,7 +183,8 @@ static __always_inline int identify(struct refusal_key *who, struct file **progr
 {
     struct task_struct *task = bpf_get_current_task_btf();
     const struct cred *cred = BPF_CORE_READ(task, cred);
-    who->uid = who->euid = (__u32)-1;
+    who->uid = (__u32)-1;
+    who->euid = (__u32)-1;
     if (!cred || BPF_CORE_READ_INTO(&who->uid, cred, uid.val) ||
         BPF_CORE_READ_INTO(&who->euid, cred, euid.val))
         return NOT_KNOWN;
@@ -204,11 +206,11 @@ static __always_inline int identify(struct refusal_key *who, struct file **progr
 
 // Refuses, or lets through if the policy only observes. All the rest of it is for
 // the log: whatever fails there does not change the answer.
-static __noinline int refuse(struct endpoint *e, __u32 reason)
+static __noinline int refuse(const struct endpoint *e, __u32 reason)
 {
     struct refusal_key key = {};
     struct file *exe = NULL;
-    struct settings *p = get_settings();
+    const struct settings *p = get_settings();
     int answer = p && p->observe ? 0 : -MG_EPERM;
 
     identify(&key, &exe);
@@ -252,7 +254,7 @@ static __noinline int refuse(struct endpoint *e, __u32 reason)
 static __always_inline int action(struct policy_key *key, __u32 port)
 {
     key->port = 0;
-    __u8 *value = bpf_map_lookup_elem(&policies, key);
+    const __u8 *value = bpf_map_lookup_elem(&policies, key);
     if (!value)
         return 0;
     if (*value == MG_ALLOW || *value == MG_DENY)
@@ -267,7 +269,7 @@ static __always_inline int action(struct policy_key *key, __u32 port)
 
 // Zero if the user and program that act now may go on, or else the reason. All
 // policies that fit count, and one that denies is the end.
-static __noinline int authorized(struct endpoint *e)
+static __noinline int authorized(const struct endpoint *e)
 {
     struct refusal_key who = {};
     struct file *exe = NULL;
@@ -280,7 +282,8 @@ static __noinline int authorized(struct endpoint *e)
     struct policy_key key = {.ip = e->ip, .protocol = e->protocol};
     __u32 users[3] = {MG_ANY_USER, who.uid, who.euid};
     int one = who.uid == who.euid;
-    int allowed = 0, other_port = 0;
+    int allowed = 0;
+    int other_port = 0;
     for (int i = 0; i < 6; i++) {
         int user = i >> 1;
         if (user == 2 && one)
@@ -309,12 +312,14 @@ static __noinline int authorized(struct endpoint *e)
 
 // Fixed userspace sockaddr ABI; avoid depending on optional BTF types.
 struct addr4 {
-    __u16 family, port;
+    __u16 family;
+    __u16 port;
     __u32 ip;
 };
 
 struct addr6 {
-    __u16 family, port;
+    __u16 family;
+    __u16 port;
     __u32 flow;
     __u8 ip[16];
 };
@@ -322,7 +327,8 @@ struct addr6 {
 static __always_inline struct address from_ip4(__u32 ip)
 {
     struct address a = {};
-    a.bytes[10] = a.bytes[11] = 0xff;
+    a.bytes[10] = 0xff;
+    a.bytes[11] = 0xff;
     __builtin_memcpy(a.bytes + 12, &ip, 4);
     return a;
 }
@@ -362,12 +368,13 @@ static __always_inline int read_addr(void *address, int len, int message, struct
 // Return 1 for a peer of IPv4 or IPv6, 0 otherwise, -1 if a read fails.
 static __always_inline int read_peer(struct socket *sock, struct endpoint *e)
 {
-    struct sock *sk = NULL;
+    const struct sock *sk = NULL;
     if (BPF_CORE_READ_INTO(&sk, sock, sk))
         return -1;
     if (!sk)
         return 0;
-    __u16 family = 0, port = 0;
+    __u16 family = 0;
+    __u16 port = 0;
     if (BPF_CORE_READ_INTO(&family, sk, __sk_common.skc_family))
         return -1;
     if (family != MG_AF_INET && family != MG_AF_INET6)
@@ -397,7 +404,7 @@ static __always_inline int check_endpoint(struct socket *sock, struct endpoint *
 
     // Policies are for the streams of TCP and the datagrams of UDP. Whatever else a
     // socket sends to this address is refused, raw packets of these two as well.
-    struct sock *sk = BPF_CORE_READ(sock, sk);
+    const struct sock *sk = BPF_CORE_READ(sock, sk);
     if (!sk)
         return refuse(e, WRONG_PROTOCOL);
     e->protocol = BPF_CORE_READ_BITFIELD_PROBED(sk, sk_protocol);
@@ -573,9 +580,12 @@ struct {
 
 struct uring_event {
     __u64 pid_tgid;
-    __u32 uid, euid;
-    __u32 requested_uid, requested_euid;
-    __u32 kind, denied;
+    __u32 uid;
+    __u32 euid;
+    __u32 requested_uid;
+    __u32 requested_euid;
+    __u32 kind;
+    __u32 denied;
     char comm[16];
 };
 
@@ -592,7 +602,7 @@ static __always_inline int check_uring(__u32 kind, const struct cred *requested,
     if (ret)
         return ret;
     __u32 zero = 0;
-    __u32 *mode = bpf_map_lookup_elem(&uring_mode, &zero);
+    const __u32 *mode = bpf_map_lookup_elem(&uring_mode, &zero);
     // The loader sets and freezes this before attaching; fail closed if
     // unexpectedly missing or invalid.
     if (!mode || (*mode != MG_URING_AUDIT && *mode != MG_URING_STRICT))
@@ -605,7 +615,10 @@ static __always_inline int check_uring(__u32 kind, const struct cred *requested,
     e.pid_tgid = bpf_get_current_pid_tgid();
     e.kind = kind;
     e.denied = deny;
-    e.uid = e.euid = e.requested_uid = e.requested_euid = (__u32)-1;
+    e.uid = (__u32)-1;
+    e.euid = (__u32)-1;
+    e.requested_uid = (__u32)-1;
+    e.requested_euid = (__u32)-1;
     struct task_struct *task = bpf_get_current_task_btf();
     const struct cred *cred = BPF_CORE_READ(task, cred);
     if (cred) {
